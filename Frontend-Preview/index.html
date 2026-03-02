@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+        content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#07090f">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="币安罗盘">
+    <meta name="format-detection" content="telephone=no">
+    <title>币安罗盘</title>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+    <div class="app-container">
+        <!-- Top Navigation -->
+        <nav class="sidebar">
+            <div class="brand">
+                <h2>币安罗盘</h2>
+            </div>
+
+            <div class="nav-links" aria-label="主导航">
+                <button type="button" class="nav-item desktop-tab-item active" data-target="rating-view"
+                    aria-controls="rating-view">
+                    <i class="fa-solid fa-ranking-star"></i>
+                    <span>实时评级 (Rating)</span>
+                </button>
+                <button type="button" class="nav-item desktop-tab-item" data-target="prediction-view"
+                    aria-controls="prediction-view">
+                    <i class="fa-solid fa-chart-line"></i>
+                    <span>价格预测 (Predict)</span>
+                </button>
+                <button type="button" class="nav-item desktop-tab-item" data-target="settings-view"
+                    aria-controls="settings-view">
+                    <i class="fa-solid fa-gear"></i>
+                    <span>系统配置 (Settings)</span>
+                </button>
+            </div>
+
+            <div class="system-status">
+                <div class="status-indicator online"></div>
+                <span>服务运行中</span>
+            </div>
+        </nav>
+
+        <!-- Main Content Area -->
+        <main class="main-content">
+            <!-- HEADER -->
+            <header class="top-header">
+                <h1 id="view-title">实时评级评分服务</h1>
+                <div class="header-actions">
+                    <button class="btn-secondary btn-sm refresh-btn" id="btn-refresh-global"><i
+                            class="fa-solid fa-rotate-right"></i> 刷新数据</button>
+                    <div class="last-update" id="lbl-last-update">
+                        <i class="fa-regular fa-clock"></i> 刚刚更新
+                    </div>
+                </div>
+            </header>
+
+            <!-- VIEW 1: 实时评级 (RATING VIEW) -->
+            <div id="rating-view" class="view-section active">
+
+                <!-- Market Regime Overview -->
+                <div class="dashboard-grid">
+                    <div class="glass-card regime-card" id="regime-glass-card">
+                        <div class="card-header">
+                            <h3><i class="fa-solid fa-globe"></i> 市场状态 (Regime)</h3>
+                        </div>
+                        <div class="regime-content">
+                            <div class="regime-main-stat">
+                                <span class="regime-status bullish" id="regime-status-lbl">载入中...</span>
+                                <span class="regime-confidence" id="regime-confidence-lbl">置信度 --%</span>
+                            </div>
+                            <div class="regime-metrics">
+                                <div class="metric-item">
+                                    <span class="label">强度指数</span>
+                                    <span class="value txt-green" id="regime-strength">--</span>
+                                </div>
+                                <div class="metric-item">
+                                    <span class="label">广度指数</span>
+                                    <span class="value txt-green" id="regime-breadth">--%</span>
+                                </div>
+                                <div class="metric-item">
+                                    <span class="label">波动率级别</span>
+                                    <span class="value txt-warning" id="regime-vol">--</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="glass-card recommendation-card" id="rec-glass-card">
+                        <div class="card-header">
+                            <h3><i class="fa-solid fa-bullseye"></i> AI 交易建议</h3>
+                        </div>
+                        <div class="recommendation-content">
+                            <div class="rec-badge" id="rec-status-badge">----</div>
+                            <p class="rec-desc" id="rec-status-desc">等待获取后台市场状态...</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Leaderboard Table -->
+                <div class="glass-card table-card full-width mt-4" id="leaderboard-glass-card">
+                    <div class="card-header flex-between">
+                        <div class="table-actions-left">
+                            <h3><i class="fa-solid fa-list-ul"></i> 实时评级榜单 <span id="rating-total-count"
+                                    class="title-subtle-count"></span></h3>
+                            <button id="btn-jump-predict" class="btn-primary btn-sm hidden">
+                                <i class="fa-solid fa-bolt"></i> 发送至预测模块 (<span id="selected-count">0</span>)
+                            </button>
+                        </div>
+                        <div class="filter-tabs">
+                            <button class="filter-btn active" data-filter="all">全部</button>
+                            <button class="filter-btn text-green" data-filter="long">仅看做多</button>
+                            <button class="filter-btn text-red" data-filter="short">仅看做空</button>
+                        </div>
+                    </div>
+
+                    <details class="mobile-tools-sheet rating-tools-sheet" open>
+                        <summary class="mobile-tools-summary">
+                            <span class="mobile-tools-title-group">
+                                <strong>榜单工具</strong>
+                                <span class="mobile-tools-caption">筛选 / 查询 / 自动更新</span>
+                            </span>
+                            <span class="mobile-tools-pills">
+                                <span id="rating-mobile-freshness-pill" class="mobile-tools-pill">等待数据</span>
+                                <span id="rating-mobile-count-pill" class="mobile-tools-pill">--</span>
+                            </span>
+                        </summary>
+                        <div class="mobile-tools-body">
+                            <div class="filter-tabs mobile-filter-tabs">
+                                <button class="filter-btn active" data-filter="all">全部</button>
+                                <button class="filter-btn text-green" data-filter="long">仅看做多</button>
+                                <button class="filter-btn text-red" data-filter="short">仅看做空</button>
+                            </div>
+                            <div class="mobile-sort-row">
+                                <label class="mobile-sort-field" for="rating-mobile-sort-col">
+                                    <span>排序</span>
+                                    <select id="rating-mobile-sort-col" class="custom-select-sm mobile-sort-select">
+                                        <option value="score">总分</option>
+                                        <option value="rank">排名</option>
+                                        <option value="score_growth">总分增长</option>
+                                        <option value="score_mean">近期均分</option>
+                                        <option value="signal_strength">信号强度</option>
+                                        <option value="trend_htf">大级别趋势</option>
+                                        <option value="trend_ltf">小级别趋势</option>
+                                        <option value="predict_surge">暴涨概率</option>
+                                        <option value="predict_crash">暴跌概率</option>
+                                    </select>
+                                </label>
+                                <button id="rating-mobile-sort-dir" type="button" class="btn-secondary btn-sm mobile-sort-dir">
+                                    <i class="fa-solid fa-arrow-down-wide-short"></i>
+                                    <span>降序</span>
+                                </button>
+                            </div>
+                            <div class="leaderboard-toolbar">
+                                <div class="leaderboard-freshness">
+                                    <span class="freshness-badge" id="rating-freshness-badge">等待数据</span>
+                                    <span class="leaderboard-meta-item" id="rating-generated-at">生成时间 --</span>
+                                    <span class="leaderboard-meta-item" id="rating-avg-gap">平均间隔 --</span>
+                                    <span class="leaderboard-meta-item" id="rating-lag">当前延迟 --</span>
+                                </div>
+                                <div class="leaderboard-search">
+                                    <input id="rating-symbols-query" class="form-control compact" type="text"
+                                        placeholder="查询 symbols，例如 BTC ETH SOL">
+                                    <button id="btn-rating-query" class="btn-secondary btn-sm">
+                                        <i class="fa-solid fa-magnifying-glass"></i> 查询
+                                    </button>
+                                    <button id="btn-rating-query-reset" class="btn-secondary btn-sm">
+                                        <i class="fa-solid fa-xmark"></i> 清空
+                                    </button>
+                                </div>
+                                <div class="leaderboard-auto">
+                                    <label class="toggle-pill" for="rating-auto-toggle">
+                                        <input id="rating-auto-toggle" type="checkbox">
+                                        <span>自动更新</span>
+                                    </label>
+                                    <label class="auto-field">
+                                        <span>间隔</span>
+                                        <input id="rating-auto-minutes" class="form-control compact inline-number"
+                                            type="number" min="1" max="60" step="1" value="3">
+                                        <em>分钟</em>
+                                    </label>
+                                    <label class="auto-field">
+                                        <span>提醒阈值</span>
+                                        <input id="rating-alert-threshold" class="form-control compact inline-number"
+                                            type="number" min="0.1" max="100" step="0.1" value="3">
+                                        <em>分</em>
+                                    </label>
+                                    <span class="leaderboard-meta-item" id="rating-auto-status">自动更新已关闭</span>
+                                </div>
+                            </div>
+                            <div class="pagination-controls mb-2">
+                                <label>每页显示：</label>
+                                <select id="rating-page-size" class="custom-select-sm">
+                                    <option value="5">5 条</option>
+                                    <option value="10" selected>10 条</option>
+                                    <option value="20">20 条</option>
+                                    <option value="50">50 条</option>
+                                </select>
+                                <div class="page-nav">
+                                    <button class="btn-icon" id="btn-prev-page"><i
+                                            class="fa-solid fa-chevron-left"></i></button>
+                                    <span id="page-indicator">第 1 / 1 页</span>
+                                    <button class="btn-icon" id="btn-next-page"><i
+                                            class="fa-solid fa-chevron-right"></i></button>
+                                </div>
+                            </div>
+                        </div>
+                    </details>
+
+                    <div id="rating-mobile-list" class="mobile-card-list" aria-live="polite"></div>
+
+                    <div class="table-responsive desktop-table">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th class="checkbox-col"><input type="checkbox" id="select-all-rating"></th>
+                                    <th class="sortable" data-col="rank">排名 <i class="fa-solid fa-sort"></i></th>
+                                    <th>交易对</th>
+                                    <th class="sortable text-right" data-col="score">总分 <i class="fa-solid fa-sort"></i>
+                                    </th>
+                                    <th class="sortable text-right" data-col="score_growth">总分增长 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="sortable text-right" data-col="score_mean">近期均分 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="text-center">历史分值轨迹</th>
+                                    <th class="sortable text-right" data-col="signal_strength">信号强度 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="sortable text-right" data-col="trend_htf">大级别趋势 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="sortable text-right" data-col="trend_ltf">小级别趋势 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="sortable text-right" data-col="predict_surge">预测暴涨概率 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="sortable text-right" data-col="predict_crash">预测暴跌概率 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="text-right">波/流</th>
+                                    <th class="text-right">OI 增长</th>
+                                    <th class="text-right">信号</th>
+                                </tr>
+                            </thead>
+                            <tbody id="rating-table-body">
+                                <!-- JS DOM Nodes -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VIEW 2: 价格预测 (PREDICTION VIEW) -->
+            <div id="prediction-view" class="view-section">
+                <!-- Control Panel -->
+                <div class="glass-card control-panel mb-4">
+                    <details class="mobile-tools-sheet predict-tools-sheet" open>
+                        <summary class="mobile-tools-summary">
+                            <span class="mobile-tools-title-group">
+                                <strong>预测任务</strong>
+                                <span class="mobile-tools-caption">交易对 / 周期</span>
+                            </span>
+                            <span class="mobile-tools-pills">
+                                <span class="mobile-tools-pill">手动预测</span>
+                            </span>
+                        </summary>
+                        <div class="mobile-tools-body">
+                            <div class="prediction-inputs">
+                                <div class="input-block">
+                                    <label>输入交易对 (支持逗号、空格分隔，自动补全USDT)：</label>
+                                    <textarea id="predict-symbols-input" class="form-control" rows="2"
+                                        placeholder="例如: btc ethusdt sol xrp"></textarea>
+                                </div>
+
+                                <div class="input-block">
+                                    <label>分析周期 (多选框，与币安标准时间框架一致)：</label>
+                                    <div class="checkbox-group">
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="1m">
+                                            1m</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="3m">
+                                            3m</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="5m">
+                                            5m</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="15m"
+                                                checked> 15m</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="30m">
+                                            30m</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="1h"
+                                                checked> 1h</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="2h">
+                                            2h</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="4h">
+                                            4h</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="6h">
+                                            6h</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="8h">
+                                            8h</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="12h">
+                                            12h</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="1d">
+                                            1d</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="3d">
+                                            3d</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="1w">
+                                            1w</label>
+                                        <label class="checkbox-label"><input type="checkbox" name="pred_interval" value="1M">
+                                            1M</label>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="action-btn-wrapper">
+                                <button class="btn-primary btn-large" id="btn-predict-batch">
+                                    <i class="fa-solid fa-bolt"></i> 并行计算预测
+                                </button>
+                            </div>
+                        </div>
+                    </details>
+                </div>
+
+                <!-- Prediction Results Table -->
+                <div id="predict-results-container" class="glass-card table-card full-width mt-4 hidden">
+                    <div class="card-header flex-between">
+                        <h3><i class="fa-solid fa-chart-waterfall"></i> 预测结果分析 (可排序寻找机会)</h3>
+                        <div class="filter-tabs">
+                            <span class="text-muted"><i class="fa-solid fa-info-circle"></i>
+                                提示：点击表头可对预测概率或风险级别进行排序</span>
+                        </div>
+                    </div>
+                    <div class="mobile-sort-row predict-sort-row">
+                        <label class="mobile-sort-field" for="predict-mobile-sort-col">
+                            <span>排序</span>
+                            <select id="predict-mobile-sort-col" class="custom-select-sm mobile-sort-select">
+                                <option value="risk_level">风险等级</option>
+                                <option value="surge_prob">暴涨概率</option>
+                                <option value="crash_prob">暴跌概率</option>
+                            </select>
+                        </label>
+                        <button id="predict-mobile-sort-dir" type="button" class="btn-secondary btn-sm mobile-sort-dir">
+                            <i class="fa-solid fa-arrow-down-wide-short"></i>
+                            <span>降序</span>
+                        </button>
+                    </div>
+                    <div id="predict-mobile-list" class="mobile-card-list predict-mobile-list" aria-live="polite"></div>
+                    <div class="table-responsive desktop-table">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>交易对</th>
+                                    <th>周期</th>
+                                    <th class="sortable text-center" data-col="surge_prob">暴涨概率 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="sortable text-center" data-col="crash_prob">暴跌概率 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="sortable text-center" data-col="risk_level">最终风险评估 <i
+                                            class="fa-solid fa-sort"></i></th>
+                                    <th class="text-right">RSI / Vol Breakout</th>
+                                    <th class="text-center">历史相似度置信度</th>
+                                </tr>
+                            </thead>
+                            <tbody id="predict-table-body">
+                                <!-- JS DOM Nodes -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- VIEW 3: 系统配置 (SETTINGS VIEW) -->
+            <div id="settings-view" class="view-section">
+
+                <div class="dashboard-grid model-grid">
+
+                    <!-- Rating Service Settings -->
+                    <div class="glass-card settings-card">
+                        <div class="card-header">
+                            <h3><i class="fa-solid fa-ranking-star"></i> 实时评级参数配置</h3>
+                        </div>
+                        <div class="settings-form">
+                            <div class="form-group">
+                                <label>自动分析执行频率 (分钟)</label>
+                                <input type="number" id="cfg_rating_interval" class="form-control" value="" min="1">
+                            </div>
+
+                            <div class="form-group">
+                                <label>近期评分均值统计期数 (N期)</label>
+                                <input type="number" id="cfg_rating_mean" class="form-control" value=""
+                                    placeholder="用于计算连续均分分析近期趋势">
+                            </div>
+
+                            <div class="form-row">
+                                <div class="form-group half">
+                                    <label>大周期时间框架 (HTF)</label>
+                                    <select id="cfg_rating_htf" class="custom-select full-width">
+                                        <option value="1m">1m</option>
+                                        <option value="3m">3m</option>
+                                        <option value="5m">5m</option>
+                                        <option value="15m">15m</option>
+                                        <option value="30m">30m</option>
+                                        <option value="1h">1h</option>
+                                        <option value="2h">2h</option>
+                                        <option value="4h">4h</option>
+                                        <option value="6h">6h</option>
+                                        <option value="8h">8h</option>
+                                        <option value="12h">12h</option>
+                                        <option value="1d">1d</option>
+                                        <option value="3d">3d</option>
+                                        <option value="1w">1w</option>
+                                        <option value="1M">1M</option>
+                                    </select>
+                                </div>
+                                <div class="form-group half">
+                                    <label>小周期时间框架 (LTF)</label>
+                                    <select id="cfg_rating_ltf" class="custom-select full-width">
+                                        <option value="1m">1m</option>
+                                        <option value="3m">3m</option>
+                                        <option value="5m">5m</option>
+                                        <option value="15m">15m</option>
+                                        <option value="30m">30m</option>
+                                        <option value="1h">1h</option>
+                                        <option value="2h">2h</option>
+                                        <option value="4h">4h</option>
+                                        <option value="6h">6h</option>
+                                        <option value="8h">8h</option>
+                                        <option value="12h">12h</option>
+                                        <option value="1d">1d</option>
+                                        <option value="3d">3d</option>
+                                        <option value="1w">1w</option>
+                                        <option value="1M">1M</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <button id="btn-save-rating-cfg" class="btn-secondary mt-2"><i class="fa-solid fa-save"></i>
+                                保存评级设置</button>
+                        </div>
+                    </div>
+
+                    <!-- Predict Service Settings -->
+                    <div class="glass-card settings-card">
+                        <div class="card-header">
+                            <h3><i class="fa-solid fa-chart-line"></i> 价格预测模型参数配置</h3>
+                        </div>
+                        <div class="settings-form">
+                            <div class="form-group">
+                                <label>分析基准线与趋势看穿K线数量 (look_ahead_bars)</label>
+                                <input type="number" id="cfg_pred_lookahead" class="form-control" value=""
+                                    placeholder="例如: 6">
+                            </div>
+
+                            <div class="form-row">
+                                <div class="form-group half">
+                                    <label>暴涨阈值 (Surge %)</label>
+                                    <input type="number" id="cfg_pred_surge_pct" class="form-control" value=""
+                                        step="0.1">
+                                </div>
+                                <div class="form-group half">
+                                    <label>暴跌阈值 (Crash %)</label>
+                                    <input type="number" id="cfg_pred_crash_pct" class="form-control" value=""
+                                        step="0.1">
+                                </div>
+                            </div>
+
+                            <div class="form-group">
+                                <label>默认后台运行预测分析周期 (仅限1个, 降低无效请求)</label>
+                                <select id="cfg_pred_bg" class="custom-select full-width">
+                                    <option value="1m">1m</option>
+                                    <option value="3m">3m</option>
+                                    <option value="5m">5m</option>
+                                    <option value="15m">15m</option>
+                                    <option value="30m">30m</option>
+                                    <option value="1h">1h</option>
+                                    <option value="2h">2h</option>
+                                    <option value="4h">4h</option>
+                                    <option value="6h">6h</option>
+                                    <option value="8h">8h</option>
+                                    <option value="12h">12h</option>
+                                    <option value="1d">1d</option>
+                                    <option value="3d">3d</option>
+                                    <option value="1w">1w</option>
+                                    <option value="1M">1M</option>
+                                </select>
+                            </div>
+
+                            <button id="btn-save-predict-cfg" class="btn-secondary mt-2"><i
+                                    class="fa-solid fa-save"></i> 保存预测参数</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <section class="glass-card log-stream-card" id="log-stream-card">
+                <div class="card-header flex-between">
+                    <h3><i class="fa-solid fa-wave-square"></i> 后台执行日志流</h3>
+                    <div class="log-stream-toolbar">
+                        <span class="stream-connection" id="log-stream-status">连接中...</span>
+                        <button class="btn-secondary btn-sm" id="btn-clear-log-stream">
+                            <i class="fa-solid fa-broom"></i> 清空
+                        </button>
+                    </div>
+                </div>
+                <div class="log-stream-summary">
+                    <div class="summary-chip">
+                        <span class="summary-label">当前任务</span>
+                        <span class="summary-value" id="log-current-task">暂无</span>
+                    </div>
+                    <div class="summary-chip">
+                        <span class="summary-label">执行阶段</span>
+                        <span class="summary-value" id="log-current-phase">等待中</span>
+                    </div>
+                    <div class="summary-chip">
+                        <span class="summary-label">进度</span>
+                        <span class="summary-value" id="log-current-progress">-- / --</span>
+                    </div>
+                </div>
+                <div class="log-stream-body" id="log-stream-body"></div>
+            </section>
+
+        </main>
+        <nav class="mobile-tabbar" aria-label="移动端主导航">
+            <button type="button" class="nav-item mobile-tab-item active" data-target="rating-view">
+                <i class="fa-solid fa-ranking-star"></i>
+                <span>评级</span>
+            </button>
+            <button type="button" class="nav-item mobile-tab-item" data-target="prediction-view">
+                <i class="fa-solid fa-chart-line"></i>
+                <span>预测</span>
+            </button>
+            <button type="button" class="nav-item mobile-tab-item" data-target="settings-view">
+                <i class="fa-solid fa-gear"></i>
+                <span>设置</span>
+            </button>
+        </nav>
+    </div>
+    <div id="app-toast-stack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+    <script src="app.js"></script>
+</body>
+
+</html>
