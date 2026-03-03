@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>币安罗盘 风险看板</title>
+  <link rel="stylesheet" href="/preview/styles.css">
+  <script src="/preview/app-config.js"></script>
+  <script defer src="/preview/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand-block">
+        <p class="eyebrow">Binance 持仓风控</p>
+        <h1>币安罗盘 风险看板</h1>
+      </div>
+      <div class="topbar-actions">
+        <div class="topbar-status">
+          <span id="service-dot" class="status-dot status-dot-live"></span>
+          <strong id="service-status">加载中</strong>
+        </div>
+        <button id="refresh-button" class="button button-primary" type="button">刷新</button>
+        <button id="stream-toggle" class="button button-secondary" type="button">暂停流</button>
+      </div>
+    </header>
+
+    <section id="summary-rail" class="summary-rail"></section>
+
+    <main class="layout">
+      <section class="primary-column">
+        <section class="panel panel-account">
+          <div class="section-bar">
+            <div>
+              <h2>账户资金</h2>
+              <p id="summary-caption">正在建立风险状态流</p>
+            </div>
+            <div class="section-meta">
+              <span id="generated-at" class="meta-chip">-</span>
+              <span id="stream-state" class="meta-chip">连接中</span>
+            </div>
+          </div>
+          <div class="account-grid">
+            <section class="account-curve-card">
+              <div class="curve-head">
+                <div>
+                  <span class="tiny-label">账户权益</span>
+                  <strong id="equity-value">-</strong>
+                </div>
+                <div class="curve-side">
+                  <span id="equity-delta" class="curve-delta">-</span>
+                  <span id="equity-meta" class="muted">等待实时数据</span>
+                </div>
+              </div>
+              <div class="curve-wrap">
+                <svg id="equity-chart" class="equity-chart" viewBox="0 0 520 150" preserveAspectRatio="none" aria-label="账户权益曲线"></svg>
+              </div>
+            </section>
+
+            <aside class="account-side">
+              <div id="account-mini-grid" class="account-mini-grid"></div>
+              <section class="micro-panel">
+                <div class="micro-head">
+                  <h3>数据流</h3>
+                  <span class="muted">弱化显示</span>
+                </div>
+                <div id="stream-status-list" class="stream-chip-list"></div>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <section class="panel panel-positions">
+          <div class="section-bar">
+            <div>
+              <h2>持仓风险</h2>
+              <p>横向紧凑布局，仅保留核心行情、分析结论和风险轨迹</p>
+            </div>
+            <label class="inline-toggle">
+              <input id="hide-low-risk" type="checkbox">
+              <span>隐藏低风险</span>
+            </label>
+          </div>
+
+          <div class="position-table-head">
+            <span>仓位</span>
+            <span>盈亏 / 价格</span>
+            <span>风险轨迹</span>
+            <span>市场压力</span>
+            <span>分析结论</span>
+            <span>触发项</span>
+          </div>
+
+          <div id="positions-grid" class="positions-grid"></div>
+        </section>
+      </section>
+
+      <aside class="secondary-column">
+        <section class="panel panel-quiet">
+          <div class="section-bar section-bar-quiet">
+            <div>
+              <h2>最近告警</h2>
+              <p>仅显示关键变化</p>
+            </div>
+          </div>
+          <div id="alerts-list" class="timeline-list quiet-list"></div>
+        </section>
+
+        <section class="panel panel-quiet">
+          <div class="section-bar section-bar-quiet">
+            <div>
+              <h2>运行状态</h2>
+              <p>用于排障，默认弱化</p>
+            </div>
+          </div>
+          <div id="events-list" class="timeline-list quiet-list"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+</body>
+</html>

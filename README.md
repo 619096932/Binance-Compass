@@ -1,9 +1,10 @@
-# Binance Perpetual Futures Rating Service
+# Binance Perpetual Futures Rating & Risk Monitor Service
 
-币安永续合约数据分析服务。当前仓库只覆盖两类核心能力：
+币安永续合约数据分析与持仓风险服务。当前仓库当前包含三类核心能力：
 
 - `Rating`：全市场实时评级、做多/做空候选、市场状态 `market_regime`
 - `Predict`：基于 LightGBM 的暴涨/暴跌概率预测
+- `Risk Monitor`：独立进程持仓风险评估器，实时跟踪单账户仓位、盘口、现货/合约价差和告警状态
 
 本项目不是交易执行系统，不包含下单、仓位管理、止盈止损执行。  
 它的职责是稳定地产出“可用于其他系统消费”的分析结果和预测结果。
@@ -73,6 +74,7 @@
 ```text
 .
 ├── main.py
+├── risk_monitor_main.py
 ├── pyproject.toml
 ├── Frontend-Preview/
 ├── Docs/
@@ -94,15 +96,34 @@
 │       ├── routes.py
 │       ├── schemas.py
 │       └── preview.py
+├── src/binance_perpetual_risk_monitor/
+│   ├── app.py
+│   ├── monitor.py
+│   ├── config.py
+│   ├── state.py
+│   ├── risk_engine.py
+│   ├── alerts.py
+│   ├── telemetry.py
+│   ├── storage.py
+│   ├── event_streams.py
+│   ├── clients/
+│   │   ├── binance_private.py
+│   │   └── analysis_client.py
+│   └── api/
+│       ├── routes.py
+│       └── schemas.py
 └── tests/
 ```
 
 核心入口：
 
 - 应用入口：[main.py](main.py)
+- 风险服务入口：[risk_monitor_main.py](risk_monitor_main.py)
 - FastAPI 组装：[src/binance_perpetual_rating_service/app.py](src/binance_perpetual_rating_service/app.py)
+- 风险服务 FastAPI 组装：[src/binance_perpetual_risk_monitor/app.py](src/binance_perpetual_risk_monitor/app.py)
 - 评级服务：[src/binance_perpetual_rating_service/analytics/rating_service.py](src/binance_perpetual_rating_service/analytics/rating_service.py)
 - 预测服务：[src/binance_perpetual_rating_service/analytics/prediction_service.py](src/binance_perpetual_rating_service/analytics/prediction_service.py)
+- 风险监控编排：[src/binance_perpetual_risk_monitor/monitor.py](src/binance_perpetual_risk_monitor/monitor.py)
 
 ## 4. 安装与启动
 
@@ -130,7 +151,7 @@ source .venv/bin/activate
 uv pip install -e .
 ```
 
-## 4.3 启动服务
+## 4.3 启动主分析服务
 
 开发模式：
 
@@ -153,6 +174,34 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 ```bash
 curl http://127.0.0.1:8000/health
 ```
+
+## 4.4 启动独立持仓风险服务
+
+风险服务是独立进程，不挂在主分析服务内部。
+
+开发模式：
+
+```bash
+uvicorn risk_monitor_main:app --reload --port 8010
+```
+
+服务模式：
+
+```bash
+uvicorn risk_monitor_main:app --host 0.0.0.0 --port 8010
+```
+
+健康检查：
+
+```bash
+curl http://127.0.0.1:8010/health
+```
+
+重要说明：
+
+- 风险服务依赖主分析服务 API，默认读取 `http://127.0.0.1:8000/api/v1`
+- 正常启动顺序应为：先主分析服务，后风险服务
+- 风险服务只写入 `data/risk_monitor/**`，不会改动主分析服务的数据结构
 
 ## 5. 启动后的自动行为
 
@@ -956,3 +1005,282 @@ python3 -c 'from main import app; print(app.title)'
 - 完整生产鉴权体系
 
 如果后续要接入真实交易系统，建议把本服务作为“只读分析层”，由上层交易系统消费它的 API 结果。
+
+## 17. 独立持仓风险服务
+
+`Risk Monitor` 是一个独立于主分析服务的 FastAPI 进程，目标是解决“持仓实时风控”问题，而不是重复实现一套评分或预测系统。
+
+### 17.1 设计定位
+
+- 单个 Binance `UM Futures` 账户
+- 通过 Binance 私有 API 和用户数据流跟踪账户与持仓
+- 通过 Futures / Spot 市场流跟踪盘口、标记价、成交和价差
+- 通过主分析服务 API 复用 `Rating + Predict` 结论
+- 输出实时仓位风险、账户总风险、告警历史和 SSE 告警流
+
+### 17.2 为什么独立成单独服务
+
+- 主分析服务只消费公开市场数据，不应该承担私有账户鉴权和用户数据流状态机
+- 持仓风险服务是高频事件驱动，生命周期和主分析服务不同
+- 两个服务独立后，可以分别重启、分别扩容、分别对接不同上层系统
+
+## 18. 风险服务的数据源与评估逻辑
+
+### 18.1 Binance 私有账户数据
+
+风险服务使用以下私有能力：
+
+- REST 冷启动：
+  - `/fapi/v3/balance`
+  - `/fapi/v3/positionRisk`
+- User Data Stream：
+  - `ACCOUNT_UPDATE`
+  - `ORDER_TRADE_UPDATE`
+  - `MARGIN_CALL`
+  - `listenKeyExpired`
+
+### 18.2 Binance 实时市场数据
+
+为了识别“突然砸盘、盘口抽空、深度异常”，风险服务订阅的是“当前持仓 symbol”对应的这些流：
+
+Futures：
+
+- `markPrice@1s`
+- `depth5@100ms`
+- `aggTrade`
+
+Spot：
+
+- `bookTicker`
+- `miniTicker`
+
+### 18.3 主分析服务复用方式
+
+风险服务不会直接 import 主分析服务内部对象，而是通过 HTTP 调下面这些接口：
+
+- `GET /api/v1/rating/regime`
+- `GET /api/v1/rating/leaderboard?symbols=...`
+- `POST /api/v1/predict/batch`
+
+默认主分析服务地址：
+
+```bash
+export RISK_ANALYSIS_BASE_URL=http://127.0.0.1:8000/api/v1
+```
+
+### 18.4 当前风险因子
+
+每个持仓当前会综合计算这些风险因子：
+
+- `liquidation`：距离爆仓价的缓冲
+- `stop_loss`：距离分析器给出的止损位缓冲
+- `depth`：top5 深度失衡、买盘/卖盘塌缩
+- `spread`：买卖点差异常放大
+- `basis`：现货/合约价差、标记价偏离
+- `funding`：资金费率对当前持仓方向是否不利
+- `impulse`：短时价格冲击、主动买卖流、成交额激增
+- `analysis_conflict`：持仓方向是否与 `Rating/Predict/market_regime` 冲突
+- `margin_call`：近期是否触发 Binance 保证金预警
+
+### 18.5 当前风险等级
+
+- `LOW`
+- `ELEVATED`
+- `HIGH`
+- `CRITICAL`
+
+账户总风险按仓位名义价值加权汇总，不是简单平均。
+
+## 19. 风险服务目录与数据落盘
+
+风险服务只写自己的目录：
+
+```text
+data/risk_monitor/
+├── alerts/alerts.jsonl
+├── logs/risk_events.jsonl
+└── state/
+    ├── latest_positions.json
+    ├── latest_account.json
+    └── latest_metrics.json
+```
+
+语义：
+
+- `alerts.jsonl`：高风险、爆仓接近、Margin Call 等告警事件
+- `risk_events.jsonl`：服务执行日志、流连接、分析刷新、清理记录
+- `latest_positions.json`：最新仓位风险快照
+- `latest_account.json`：最新账户视图和聚合风险
+- `latest_metrics.json`：当前服务指标和流状态
+
+与主服务一致：
+
+- 默认只保留 `3` 天
+- 超过保留期会物理清理
+- 高频 WS 原始事件不会逐条全量落盘，避免 JSONL 爆炸
+
+## 20. 风险服务配置与环境变量
+
+### 20.1 Binance 账户凭证
+
+推荐直接使用模板文件：
+
+```bash
+cp .env.risk-monitor.example .env.risk-monitor
+```
+
+然后填写：
+
+```bash
+BINANCE_FUTURES_API_KEY=your_api_key_here
+BINANCE_FUTURES_API_SECRET=your_api_secret_here
+```
+
+风险服务启动时会自动按以下顺序加载本地环境文件：
+
+- `RISK_MONITOR_ENV_FILE` 指向的文件
+- `.env.risk-monitor`
+- `.env`
+
+如果你不用文件，也可以直接导出环境变量。
+
+至少配置：
+
+```bash
+export BINANCE_FUTURES_API_KEY=xxxx
+export BINANCE_FUTURES_API_SECRET=xxxx
+```
+
+兼容变量名：
+
+```bash
+export BINANCE_API_KEY=xxxx
+export BINANCE_API_SECRET=xxxx
+```
+
+### 20.2 主分析服务地址
+
+如果主分析服务不在本机 `8000`，需要改：
+
+```bash
+export RISK_ANALYSIS_BASE_URL=http://127.0.0.1:8000/api/v1
+```
+
+### 20.3 TLS 与网络
+
+风险服务同样支持：
+
+- `BINANCE_SSL_VERIFY`
+- `BINANCE_CA_BUNDLE`
+- `SSL_CERT_FILE`
+- `REQUESTS_CA_BUNDLE`
+- `RISK_MONITOR_TIMEOUT_SECONDS`
+
+如果你的运行环境存在企业代理、自签证书链或中间人证书，优先给：
+
+```bash
+BINANCE_CA_BUNDLE=/absolute/path/to/ca.pem
+```
+
+只有临时排障时才建议：
+
+```bash
+BINANCE_SSL_VERIFY=false
+```
+
+### 20.4 典型启动顺序
+
+先启动主分析服务：
+
+```bash
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+再启动风险服务：
+
+```bash
+uvicorn risk_monitor_main:app --host 0.0.0.0 --port 8010
+```
+
+## 21. 风险服务 API
+
+### 21.1 健康检查
+
+```text
+GET /health
+```
+
+### 21.2 账户与持仓
+
+```text
+GET /api/v1/risk/account
+GET /api/v1/risk/positions
+GET /api/v1/risk/positions/{symbol}
+GET /api/v1/risk/metrics
+```
+
+### 21.3 告警与事件流
+
+```text
+GET /api/v1/risk/alerts/recent
+GET /api/v1/risk/alerts/stream
+GET /api/v1/risk/events/recent
+GET /api/v1/risk/events/stream
+```
+
+### 21.4 风险服务可视化页面
+
+`8010` 现在自带独立预览页，不依赖主服务的 `Frontend-Preview`：
+
+```text
+GET /preview/
+GET /preview/app.js
+GET /preview/styles.css
+GET /preview/app-config.js
+GET /preview/api-config
+```
+
+页面接口与返回字段的完整说明见：
+
+- [Docs/风险监控页面API说明.md](Docs/风险监控页面API说明.md)
+
+页面用途：
+
+- 账户总风险、最大单仓风险、流状态概览
+- 当前持仓风险卡片
+- 实时告警流
+- 运行事件流
+
+访问示例：
+
+```bash
+open http://127.0.0.1:8010/preview/
+```
+
+SSE 示例：
+
+```bash
+curl -N http://127.0.0.1:8010/api/v1/risk/alerts/stream
+curl -N http://127.0.0.1:8010/api/v1/risk/events/stream
+```
+
+## 22. 风险服务当前实现边界
+
+当前版本已经实现：
+
+- 单账户 `UM Futures` 持仓跟踪
+- Binance 用户数据流
+- Futures `markPrice + depth5 + aggTrade`
+- Spot `bookTicker + miniTicker`
+- 复用主分析服务 `Rating + Predict`
+- 仓位风险评分与账户总风险
+- JSONL 告警历史和 SSE 告警流
+- 独立 `8010` 风格 API 服务
+
+当前仍未实现：
+
+- 多账户
+- 更深盘口本地 order book
+- webhook / Telegram / 企业微信告警
+- 自动平仓或交易执行
+- 多交易所

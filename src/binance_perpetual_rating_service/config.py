@@ -311,6 +311,7 @@ def _merge_dataclass(instance: Any, data: dict[str, Any]) -> Any:
 
 
 def load_app_config() -> AppConfig:
+    _load_env_files()
     config = AppConfig()
     _load_network_env(config.network)
     config.ensure_directories()
@@ -352,6 +353,32 @@ def _load_network_env(network: NetworkSettings) -> None:
     )
     if ca_path:
         network.ca_bundle_path = Path(ca_path).expanduser()
+
+
+def _load_env_files() -> None:
+    candidates = [Path.cwd() / ".env.main", Path.cwd() / ".env"]
+    for path in candidates:
+        if path.exists():
+            _load_env_file(path)
+
+
+def _load_env_file(path: Path) -> None:
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+        if value and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
 
 
 def _parse_bool(value: str, default: bool) -> bool:
