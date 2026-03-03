@@ -59,6 +59,7 @@ tmp/
 # Editor / IDE
 .idea/
 .vscode/
+.codex/
 *.swp
 *.swo
 *~

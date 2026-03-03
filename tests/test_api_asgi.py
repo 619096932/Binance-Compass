@@ -144,7 +144,7 @@ class ApiAsgiTest(unittest.IsolatedAsyncioTestCase):
 
         status, body = await asgi_request_text(app, "GET", "/preview/")
         self.assertEqual(status, 200)
-        self.assertIn("币安 AI 量化系统", body)
+        self.assertIn("币安罗盘", body)
 
         status, body = await asgi_request_text(app, "GET", "/preview/styles.css")
         self.assertEqual(status, 200)
@@ -181,12 +181,40 @@ class ApiAsgiTest(unittest.IsolatedAsyncioTestCase):
                 app,
                 "PUT",
                 "/api/v1/config",
-                body={"predict": {"surge_threshold_pct": 4, "crash_threshold_pct": 3, "max_age_bars": 55}},
+                body={
+                    "predict": {
+                        "look_ahead_bars": 8,
+                        "surge_threshold_pct": 4,
+                        "crash_threshold_pct": 3,
+                        "max_age_bars": 55,
+                        "dynamic_threshold_enabled": False,
+                        "volatility_window": 24,
+                        "liquidity_bucket_high_quote_volume_24h": 300_000_000,
+                        "liquidity_bucket_mid_quote_volume_24h": 60_000_000,
+                        "high_liquidity_threshold_multiplier": 2.1,
+                        "mid_liquidity_threshold_multiplier": 1.7,
+                        "low_liquidity_threshold_multiplier": 1.3,
+                    }
+                },
             )
             self.assertEqual(status, 200)
+            self.assertEqual(container.config.predict.look_ahead_bars, 8)
             self.assertEqual(container.config.predict.surge_threshold_pct, 4.0)
             self.assertEqual(container.config.predict.crash_threshold_pct, -3.0)
             self.assertEqual(container.config.predict.max_age_bars, 55)
+            self.assertFalse(container.config.predict.dynamic_threshold_enabled)
+            self.assertEqual(container.config.predict.volatility_window, 24)
+            self.assertEqual(container.config.predict.liquidity_bucket_high_quote_volume_24h, 300_000_000.0)
+            self.assertEqual(container.config.predict.liquidity_bucket_mid_quote_volume_24h, 60_000_000.0)
+            self.assertEqual(container.config.predict.high_liquidity_threshold_multiplier, 2.1)
+            self.assertEqual(container.config.predict.mid_liquidity_threshold_multiplier, 1.7)
+            self.assertEqual(container.config.predict.low_liquidity_threshold_multiplier, 1.3)
+
+            status, payload = await asgi_request(app, "GET", "/api/v1/config")
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["data"]["predict"]["look_ahead_bars"], 8)
+            self.assertEqual(payload["data"]["predict"]["volatility_window"], 24)
+            self.assertFalse(payload["data"]["predict"]["dynamic_threshold_enabled"])
 
     async def test_rating_requires_background_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

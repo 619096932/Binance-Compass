@@ -103,6 +103,30 @@ class PredictionResult:
     profile_trained_at: str | None = None
     profile_data_end_time: str | None = None
     profile_valid_until: str | None = None
+    label_mode: str | None = None
+    liquidity_bucket: str | None = None
+    volatility_ref: float | None = None
+    surge_trigger_pct: float | None = None
+    crash_trigger_pct: float | None = None
+    surge_trigger_price: float | None = None
+    crash_trigger_price: float | None = None
+    target_price_base: float | None = None
+    target_price_stretch: float | None = None
+    invalidation_price_base: float | None = None
+    invalidation_price_stretch: float | None = None
+    guidance_samples: int | None = None
+    guidance_source: str | None = None
+    guidance_confidence: str | None = None
+    trade_bias: str | None = None
+    trade_setup_valid: bool | None = None
+    entry_trigger_price: float | None = None
+    take_profit_price_base: float | None = None
+    take_profit_price_stretch: float | None = None
+    stop_loss_price_base: float | None = None
+    stop_loss_price_hard: float | None = None
+    risk_reward_base: float | None = None
+    risk_reward_stretch: float | None = None
+    trade_summary: str | None = None
     diagnostics: dict[str, Any] = field(default_factory=dict)
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -131,4 +155,52 @@ class PredictionResult:
             payload["profile_data_end_time"] = self.profile_data_end_time
         if self.profile_valid_until:
             payload["profile_valid_until"] = self.profile_valid_until
+        if self.label_mode:
+            payload["label_mode"] = self.label_mode
+        if self.liquidity_bucket:
+            payload["liquidity_bucket"] = self.liquidity_bucket
+        if self.volatility_ref is not None:
+            payload["volatility_ref"] = round(self.volatility_ref, 8)
+        if self.surge_trigger_pct is not None:
+            payload["surge_trigger_pct"] = round(self.surge_trigger_pct, 4)
+        if self.crash_trigger_pct is not None:
+            payload["crash_trigger_pct"] = round(self.crash_trigger_pct, 4)
+        if self.surge_trigger_price is not None:
+            payload["surge_trigger_price"] = round(self.surge_trigger_price, 6)
+        if self.crash_trigger_price is not None:
+            payload["crash_trigger_price"] = round(self.crash_trigger_price, 6)
+        if self.target_price_base is not None:
+            payload["target_price_base"] = round(self.target_price_base, 6)
+        if self.target_price_stretch is not None:
+            payload["target_price_stretch"] = round(self.target_price_stretch, 6)
+        if self.invalidation_price_base is not None:
+            payload["invalidation_price_base"] = round(self.invalidation_price_base, 6)
+        if self.invalidation_price_stretch is not None:
+            payload["invalidation_price_stretch"] = round(self.invalidation_price_stretch, 6)
+        if self.guidance_samples is not None:
+            payload["guidance_samples"] = self.guidance_samples
+        if self.guidance_source:
+            payload["guidance_source"] = self.guidance_source
+        if self.guidance_confidence:
+            payload["guidance_confidence"] = self.guidance_confidence
+        if self.trade_bias:
+            payload["trade_bias"] = self.trade_bias
+        if self.trade_setup_valid is not None:
+            payload["trade_setup_valid"] = self.trade_setup_valid
+        if self.entry_trigger_price is not None:
+            payload["entry_trigger_price"] = round(self.entry_trigger_price, 6)
+        if self.take_profit_price_base is not None:
+            payload["take_profit_price_base"] = round(self.take_profit_price_base, 6)
+        if self.take_profit_price_stretch is not None:
+            payload["take_profit_price_stretch"] = round(self.take_profit_price_stretch, 6)
+        if self.stop_loss_price_base is not None:
+            payload["stop_loss_price_base"] = round(self.stop_loss_price_base, 6)
+        if self.stop_loss_price_hard is not None:
+            payload["stop_loss_price_hard"] = round(self.stop_loss_price_hard, 6)
+        if self.risk_reward_base is not None:
+            payload["risk_reward_base"] = round(self.risk_reward_base, 4)
+        if self.risk_reward_stretch is not None:
+            payload["risk_reward_stretch"] = round(self.risk_reward_stretch, 4)
+        if self.trade_summary:
+            payload["trade_summary"] = self.trade_summary
         return payload

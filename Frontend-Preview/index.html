@@ -22,6 +22,7 @@
 </head>
 
 <body>
+    <a href="#main-content" class="skip-link">跳到主内容</a>
     <div class="app-container">
         <!-- Top Navigation -->
         <nav class="sidebar">
@@ -32,17 +33,17 @@
             <div class="nav-links" aria-label="主导航">
                 <button type="button" class="nav-item desktop-tab-item active" data-target="rating-view"
                     aria-controls="rating-view">
-                    <i class="fa-solid fa-ranking-star"></i>
+                    <i class="fa-solid fa-ranking-star" aria-hidden="true"></i>
                     <span>实时评级 (Rating)</span>
                 </button>
                 <button type="button" class="nav-item desktop-tab-item" data-target="prediction-view"
                     aria-controls="prediction-view">
-                    <i class="fa-solid fa-chart-line"></i>
+                    <i class="fa-solid fa-chart-line" aria-hidden="true"></i>
                     <span>价格预测 (Predict)</span>
                 </button>
                 <button type="button" class="nav-item desktop-tab-item" data-target="settings-view"
                     aria-controls="settings-view">
-                    <i class="fa-solid fa-gear"></i>
+                    <i class="fa-solid fa-gear" aria-hidden="true"></i>
                     <span>系统配置 (Settings)</span>
                 </button>
             </div>
@@ -54,7 +55,7 @@
         </nav>
 
         <!-- Main Content Area -->
-        <main class="main-content">
+        <main class="main-content" id="main-content">
             <!-- HEADER -->
             <header class="top-header">
                 <h1 id="view-title">实时评级评分服务</h1>
@@ -327,18 +328,23 @@
 
                 <!-- Prediction Results Table -->
                 <div id="predict-results-container" class="glass-card table-card full-width mt-4 hidden">
-                    <div class="card-header flex-between">
-                        <h3><i class="fa-solid fa-chart-waterfall"></i> 预测结果分析 (可排序寻找机会)</h3>
-                        <div class="filter-tabs">
-                            <span class="text-muted"><i class="fa-solid fa-info-circle"></i>
-                                提示：点击表头可对预测概率或风险级别进行排序</span>
+                        <div class="card-header flex-between">
+                            <h3><i class="fa-solid fa-chart-waterfall"></i> 预测结果分析 (可排序寻找机会)</h3>
+                            <div class="filter-tabs">
+                                <span class="text-muted"><i class="fa-solid fa-info-circle"></i>
+                                提示：点击表头可按可交易性或概率排序，结果展示交易方向、入场、止盈、止损与置信度</span>
+                            </div>
                         </div>
+                    <div class="predict-results-toolbar">
+                        <div class="predict-view-switch" id="predict-view-switch" aria-label="预测结果视图切换"></div>
+                        <div class="predict-results-meta" id="predict-results-meta">等待预测结果</div>
                     </div>
+                    <div class="predict-symbol-strip" id="predict-symbol-tabs" aria-label="预测结果交易对筛选"></div>
                     <div class="mobile-sort-row predict-sort-row">
                         <label class="mobile-sort-field" for="predict-mobile-sort-col">
                             <span>排序</span>
                             <select id="predict-mobile-sort-col" class="custom-select-sm mobile-sort-select">
-                                <option value="risk_level">风险等级</option>
+                                <option value="trade_setup_valid">可交易性</option>
                                 <option value="surge_prob">暴涨概率</option>
                                 <option value="crash_prob">暴跌概率</option>
                             </select>
@@ -349,6 +355,7 @@
                         </button>
                     </div>
                     <div id="predict-mobile-list" class="mobile-card-list predict-mobile-list" aria-live="polite"></div>
+                    <div id="predict-board-container" class="predict-board-grid hidden" aria-live="polite"></div>
                     <div class="table-responsive desktop-table">
                         <table class="data-table">
                             <thead>
@@ -359,10 +366,13 @@
                                             class="fa-solid fa-sort"></i></th>
                                     <th class="sortable text-center" data-col="crash_prob">暴跌概率 <i
                                             class="fa-solid fa-sort"></i></th>
-                                    <th class="sortable text-center" data-col="risk_level">最终风险评估 <i
+                                    <th class="sortable text-center" data-col="trade_setup_valid">建议方向 / 状态 <i
                                             class="fa-solid fa-sort"></i></th>
-                                    <th class="text-right">RSI / Vol Breakout</th>
-                                    <th class="text-center">历史相似度置信度</th>
+                                    <th class="text-right">入场触发</th>
+                                    <th class="text-right">止盈 (TP1 / TP2)</th>
+                                    <th class="text-right">止损 (SL1 / SL2)</th>
+                                    <th class="text-right">RR (基础 / 拉伸)</th>
+                                    <th class="text-right">可信度 / 摘要</th>
                                 </tr>
                             </thead>
                             <tbody id="predict-table-body">
@@ -451,26 +461,30 @@
                         </div>
                         <div class="settings-form">
                             <div class="form-group">
-                                <label>分析基准线与趋势看穿K线数量 (look_ahead_bars)</label>
+                                <label>事件观察窗口 (look_ahead_bars)</label>
                                 <input type="number" id="cfg_pred_lookahead" class="form-control" value=""
                                     placeholder="例如: 6">
                             </div>
 
                             <div class="form-row">
                                 <div class="form-group half">
-                                    <label>暴涨阈值 (Surge %)</label>
+                                    <label>最小上行事件地板 (%)</label>
                                     <input type="number" id="cfg_pred_surge_pct" class="form-control" value=""
                                         step="0.1">
                                 </div>
                                 <div class="form-group half">
-                                    <label>暴跌阈值 (Crash %)</label>
+                                    <label>最小下行事件地板 (%)</label>
                                     <input type="number" id="cfg_pred_crash_pct" class="form-control" value=""
                                         step="0.1">
                                 </div>
                             </div>
+                            <p class="settings-note">
+                                实际事件阈值 = `max(固定地板, 近期波动率 * sqrt(观察窗口) * 流动性分层乘数)`。
+                                上面两个值只负责给全市场一个最小门槛，不再代表固定百分比事件定义。
+                            </p>
 
                             <div class="form-group">
-                                <label>默认后台运行预测分析周期 (仅限1个, 降低无效请求)</label>
+                                <label>后台预热预测周期 (仅限 1 个)</label>
                                 <select id="cfg_pred_bg" class="custom-select full-width">
                                     <option value="1m">1m</option>
                                     <option value="3m">3m</option>
@@ -489,6 +503,63 @@
                                     <option value="1M">1M</option>
                                 </select>
                             </div>
+
+                            <details class="settings-advanced" open>
+                                <summary>动态阈值高级参数</summary>
+                                <div class="settings-advanced-body">
+                                    <div class="form-group">
+                                        <label class="toggle-pill" for="cfg_pred_dynamic_enabled">
+                                            <input id="cfg_pred_dynamic_enabled" type="checkbox">
+                                            <span>启用动态阈值</span>
+                                        </label>
+                                        <p class="settings-note">
+                                            关闭后，事件触发只按上面的固定地板计算；开启后，会结合近期波动率与流动性分层动态调整。
+                                        </p>
+                                    </div>
+
+                                    <div class="form-group">
+                                        <label>波动率窗口 (根 K 线)</label>
+                                        <input type="number" id="cfg_pred_vol_window" class="form-control" value=""
+                                            min="5" step="1" placeholder="例如: 20">
+                                    </div>
+
+                                    <div class="form-row">
+                                        <div class="form-group half">
+                                            <label>A 档流动性门槛 (估算 24h 成交额 / USDT)</label>
+                                            <input type="number" id="cfg_pred_liq_high" class="form-control" value=""
+                                                min="1" step="1000000">
+                                        </div>
+                                        <div class="form-group half">
+                                            <label>B 档流动性门槛 (估算 24h 成交额 / USDT)</label>
+                                            <input type="number" id="cfg_pred_liq_mid" class="form-control" value=""
+                                                min="1" step="1000000">
+                                        </div>
+                                    </div>
+
+                                    <div class="form-row">
+                                        <div class="form-group half">
+                                            <label>A 档阈值乘数</label>
+                                            <input type="number" id="cfg_pred_mul_high" class="form-control" value=""
+                                                min="0.1" step="0.1">
+                                        </div>
+                                        <div class="form-group half">
+                                            <label>B 档阈值乘数</label>
+                                            <input type="number" id="cfg_pred_mul_mid" class="form-control" value=""
+                                                min="0.1" step="0.1">
+                                        </div>
+                                    </div>
+
+                                    <div class="form-group">
+                                        <label>C 档阈值乘数</label>
+                                        <input type="number" id="cfg_pred_mul_low" class="form-control" value=""
+                                            min="0.1" step="0.1">
+                                    </div>
+
+                                    <p class="settings-note">
+                                        A = 高流动性主流币，B = 中等流动性山寨，C = 低流动性高 beta 币。门槛越高，越难进入更高流动性档位；乘数越高，事件触发阈值越严格。
+                                    </p>
+                                </div>
+                            </details>
 
                             <button id="btn-save-predict-cfg" class="btn-secondary mt-2"><i
                                     class="fa-solid fa-save"></i> 保存预测参数</button>
@@ -527,15 +598,15 @@
         </main>
         <nav class="mobile-tabbar" aria-label="移动端主导航">
             <button type="button" class="nav-item mobile-tab-item active" data-target="rating-view">
-                <i class="fa-solid fa-ranking-star"></i>
+                <i class="fa-solid fa-ranking-star" aria-hidden="true"></i>
                 <span>评级</span>
             </button>
             <button type="button" class="nav-item mobile-tab-item" data-target="prediction-view">
-                <i class="fa-solid fa-chart-line"></i>
+                <i class="fa-solid fa-chart-line" aria-hidden="true"></i>
                 <span>预测</span>
             </button>
             <button type="button" class="nav-item mobile-tab-item" data-target="settings-view">
-                <i class="fa-solid fa-gear"></i>
+                <i class="fa-solid fa-gear" aria-hidden="true"></i>
                 <span>设置</span>
             </button>
         </nav>

@@ -14,6 +14,20 @@ def _default_data_root() -> Path:
     return Path.cwd() / "data"
 
 
+PREDICT_DEFAULTS = {
+    "look_ahead_bars": 6,
+    "surge_threshold_pct": 2.0,
+    "crash_threshold_pct": -2.0,
+    "volatility_window": 20,
+    "liquidity_bucket_high_quote_volume_24h": 250_000_000.0,
+    "liquidity_bucket_mid_quote_volume_24h": 40_000_000.0,
+    "high_liquidity_threshold_multiplier": 1.8,
+    "mid_liquidity_threshold_multiplier": 1.6,
+    "low_liquidity_threshold_multiplier": 1.4,
+    "max_age_bars": 40,
+}
+
+
 @dataclass(slots=True)
 class RateLimitSettings:
     max_weight_per_minute: int = 900
@@ -124,6 +138,15 @@ class PredictSettings:
     feature_version: str = "v1"
     label_version: str = "v1"
     batch_cache_ttl_seconds: int = 120
+    label_mode: str = "dynamic_window_event_v1"
+    dynamic_threshold_enabled: bool = True
+    volatility_window: int = 20
+    liquidity_bucket_mode: str = "est_daily_quote_volume"
+    liquidity_bucket_high_quote_volume_24h: float = 250_000_000.0
+    liquidity_bucket_mid_quote_volume_24h: float = 40_000_000.0
+    high_liquidity_threshold_multiplier: float = 1.8
+    mid_liquidity_threshold_multiplier: float = 1.6
+    low_liquidity_threshold_multiplier: float = 1.4
     conditional_scenarios: list[ConditionalScenario] = field(
         default_factory=lambda: [
             ConditionalScenario(past_bars=4, past_move_pct=2.0, future_bars=4, future_move_pct=1.0),
@@ -150,6 +173,15 @@ class PredictSettings:
             "max_age_bars": self.max_age_bars,
             "feature_version": self.feature_version,
             "label_version": self.label_version,
+            "label_mode": self.label_mode,
+            "dynamic_threshold_enabled": self.dynamic_threshold_enabled,
+            "volatility_window": self.volatility_window,
+            "liquidity_bucket_mode": self.liquidity_bucket_mode,
+            "liquidity_bucket_high_quote_volume_24h": self.liquidity_bucket_high_quote_volume_24h,
+            "liquidity_bucket_mid_quote_volume_24h": self.liquidity_bucket_mid_quote_volume_24h,
+            "high_liquidity_threshold_multiplier": self.high_liquidity_threshold_multiplier,
+            "mid_liquidity_threshold_multiplier": self.mid_liquidity_threshold_multiplier,
+            "low_liquidity_threshold_multiplier": self.low_liquidity_threshold_multiplier,
             "conditional_scenarios": [asdict(item) for item in self.conditional_scenarios],
         }
         raw = json.dumps(payload, sort_keys=True, ensure_ascii=True)
@@ -186,25 +218,80 @@ class AppConfig:
                 "crash_threshold_pct": self.predict.crash_threshold_pct,
                 "bg_analyze_interval": self.predict.bg_analyze_interval,
                 "max_age_bars": self.predict.max_age_bars,
+                "dynamic_threshold_enabled": self.predict.dynamic_threshold_enabled,
+                "volatility_window": self.predict.volatility_window,
+                "liquidity_bucket_high_quote_volume_24h": self.predict.liquidity_bucket_high_quote_volume_24h,
+                "liquidity_bucket_mid_quote_volume_24h": self.predict.liquidity_bucket_mid_quote_volume_24h,
+                "high_liquidity_threshold_multiplier": self.predict.high_liquidity_threshold_multiplier,
+                "mid_liquidity_threshold_multiplier": self.predict.mid_liquidity_threshold_multiplier,
+                "low_liquidity_threshold_multiplier": self.predict.low_liquidity_threshold_multiplier,
             },
         }
 
 
 def sanitize_predict_settings(settings: PredictSettings) -> bool:
     changed = False
+    normalized_look_ahead = max(int(settings.look_ahead_bars), 1)
+    if settings.look_ahead_bars != normalized_look_ahead:
+        settings.look_ahead_bars = normalized_look_ahead
+        changed = True
+
     normalized_surge = abs(float(settings.surge_threshold_pct))
     if normalized_surge == 0.0:
-        normalized_surge = 2.0
+        normalized_surge = float(PREDICT_DEFAULTS["surge_threshold_pct"])
     if settings.surge_threshold_pct != normalized_surge:
         settings.surge_threshold_pct = normalized_surge
         changed = True
 
     normalized_crash = -abs(float(settings.crash_threshold_pct))
     if normalized_crash == 0.0:
-        normalized_crash = -2.0
+        normalized_crash = float(PREDICT_DEFAULTS["crash_threshold_pct"])
     if settings.crash_threshold_pct != normalized_crash:
         settings.crash_threshold_pct = normalized_crash
         changed = True
+
+    normalized_window = max(int(settings.volatility_window), 5)
+    if settings.volatility_window != normalized_window:
+        settings.volatility_window = normalized_window
+        changed = True
+
+    normalized_max_age = max(int(settings.max_age_bars), 1)
+    if settings.max_age_bars != normalized_max_age:
+        settings.max_age_bars = normalized_max_age
+        changed = True
+
+    if float(settings.liquidity_bucket_high_quote_volume_24h) <= 0.0:
+        settings.liquidity_bucket_high_quote_volume_24h = float(
+            PREDICT_DEFAULTS["liquidity_bucket_high_quote_volume_24h"]
+        )
+        changed = True
+
+    if float(settings.liquidity_bucket_mid_quote_volume_24h) <= 0.0:
+        settings.liquidity_bucket_mid_quote_volume_24h = float(
+            PREDICT_DEFAULTS["liquidity_bucket_mid_quote_volume_24h"]
+        )
+        changed = True
+
+    if settings.liquidity_bucket_high_quote_volume_24h < settings.liquidity_bucket_mid_quote_volume_24h:
+        (
+            settings.liquidity_bucket_high_quote_volume_24h,
+            settings.liquidity_bucket_mid_quote_volume_24h,
+        ) = (
+            settings.liquidity_bucket_mid_quote_volume_24h,
+            settings.liquidity_bucket_high_quote_volume_24h,
+        )
+        changed = True
+
+    multiplier_defaults = (
+        ("high_liquidity_threshold_multiplier", float(PREDICT_DEFAULTS["high_liquidity_threshold_multiplier"])),
+        ("mid_liquidity_threshold_multiplier", float(PREDICT_DEFAULTS["mid_liquidity_threshold_multiplier"])),
+        ("low_liquidity_threshold_multiplier", float(PREDICT_DEFAULTS["low_liquidity_threshold_multiplier"])),
+    )
+    for field_name, fallback in multiplier_defaults:
+        current = float(getattr(settings, field_name))
+        if current <= 0.0:
+            setattr(settings, field_name, fallback)
+            changed = True
     return changed
 
 

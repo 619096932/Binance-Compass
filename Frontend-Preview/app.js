@@ -110,6 +110,81 @@ document.addEventListener('DOMContentLoaded', () => {
         return numericValue.toFixed(digits);
     }
 
+    function formatPrice(value, fallback = '--') {
+        const numericValue = Number(value);
+        if (!Number.isFinite(numericValue)) return fallback;
+        const abs = Math.abs(numericValue);
+        if (abs >= 1000) return numericValue.toFixed(2);
+        if (abs >= 1) return numericValue.toFixed(4);
+        return numericValue.toFixed(6);
+    }
+
+    function formatPricePair(baseValue, stretchValue) {
+        const base = formatPrice(baseValue, '--');
+        const stretch = formatPrice(stretchValue, '--');
+        return `${base} / ${stretch}`;
+    }
+
+    function formatTriggerPair(upValue, downValue) {
+        const up = formatPrice(upValue, '--');
+        const down = formatPrice(downValue, '--');
+        return `${up} / ${down}`;
+    }
+
+    function formatRiskReward(value, fallback = '--') {
+        const numericValue = Number(value);
+        if (!Number.isFinite(numericValue)) return fallback;
+        return numericValue.toFixed(2);
+    }
+
+    function formatRiskRewardPair(baseValue, stretchValue) {
+        return `${formatRiskReward(baseValue)} / ${formatRiskReward(stretchValue)}`;
+    }
+
+    function formatGuidanceSource(source) {
+        if (source === 'historical_projection') return '历史投影';
+        if (source === 'threshold_fallback') return '阈值兜底';
+        return '来源未知';
+    }
+
+    function formatGuidanceConfidence(level) {
+        if (level === 'high') return '高置信';
+        if (level === 'medium') return '中置信';
+        return '低置信';
+    }
+
+    function buildSetupBadge(valid) {
+        if (valid) return '<span class="setup-pill valid">可交易</span>';
+        return '<span class="setup-pill watch">观察</span>';
+    }
+
+    function buildConfidencePill(level) {
+        const label = formatGuidanceConfidence(level);
+        const tone = level === 'high' ? 'high' : level === 'medium' ? 'medium' : 'low';
+        return `<span class="confidence-pill ${tone}">${label}</span>`;
+    }
+
+    function buildSourcePill(source) {
+        const tone = source === 'historical_projection' ? 'history' : 'fallback';
+        return `<span class="source-pill ${tone}">${formatGuidanceSource(source)}</span>`;
+    }
+
+    function buildPredictContext(item) {
+        const bucket = item.liquidity_bucket ? `Bucket ${item.liquidity_bucket}` : 'Bucket --';
+        const upPct = Number.isFinite(Number(item.surge_trigger_pct)) ? formatSigned(item.surge_trigger_pct, 2, '%') : '--';
+        const downPct = Number.isFinite(Number(item.crash_trigger_pct)) ? formatSigned(item.crash_trigger_pct, 2, '%') : '--';
+        const vr = Number.isFinite(Number(item.volatility_ref)) ? formatFixed(item.volatility_ref * 100, 2, '--') : '--';
+        const guidanceSamples = item.guidance_samples ?? '--';
+        const confidence = formatGuidanceConfidence(item.guidance_confidence);
+        const source = formatGuidanceSource(item.guidance_source);
+        return {
+            summary: `${confidence} / ${source}`,
+            detail: `${bucket} / 多触发 ${formatPrice(item.surge_trigger_price, '--')} / 空触发 ${formatPrice(item.crash_trigger_price, '--')} / 上阈 ${upPct} / 下阈 ${downPct}`,
+            extra: `波动参考 ${vr}% / 指导样本 ${guidanceSamples} / 历史置信 ${item.hist_confidence ?? '--'}`,
+            trade: item.trade_summary || '观望: 当前没有形成可执行的交易计划'
+        };
+    }
+
     function clampPercent(value) {
         const numericValue = Number(value);
         if (!Number.isFinite(numericValue)) return 0;
@@ -118,6 +193,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function isMobileViewport() {
         return viewportQuery.matches;
+    }
+
+    const PREDICT_INTERVAL_ORDER = [
+        '1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'
+    ];
+
+    function intervalRank(interval) {
+        const index = PREDICT_INTERVAL_ORDER.indexOf(interval);
+        return index >= 0 ? index : PREDICT_INTERVAL_ORDER.length + 1;
+    }
+
+    function compactSymbol(symbol) {
+        if (typeof symbol !== 'string') return '--';
+        return symbol.endsWith('USDT') ? symbol.slice(0, -4) : symbol;
     }
 
     function formatSigned(value, digits = 1, suffix = '') {
@@ -140,6 +229,34 @@ document.addEventListener('DOMContentLoaded', () => {
             return '<div class="risk-badge compact safety">极大可能暴涨</div>';
         }
         return '<div class="risk-badge compact neutral">震荡 / 中性</div>';
+    }
+
+    function getPredictSortValue(item, column) {
+        if (column === 'trade_setup_valid') return item.trade_setup_valid ? 1 : 0;
+        if (column === 'interval') return intervalRank(item.interval);
+        const value = item[column];
+        if (typeof value === 'string') return value;
+        const numericValue = Number(value);
+        return Number.isFinite(numericValue) ? numericValue : 0;
+    }
+
+    function comparePredictItems(a, b) {
+        let valA = getPredictSortValue(a, predictSortCol);
+        let valB = getPredictSortValue(b, predictSortCol);
+
+        if (typeof valA === 'string' || typeof valB === 'string') {
+            valA = String(valA);
+            valB = String(valB);
+            const cmp = valA.localeCompare(valB);
+            if (cmp !== 0) return predictSortAsc ? cmp : -cmp;
+        } else {
+            if (valA < valB) return predictSortAsc ? -1 : 1;
+            if (valA > valB) return predictSortAsc ? 1 : -1;
+        }
+
+        const symbolCmp = String(a.symbol || '').localeCompare(String(b.symbol || ''));
+        if (symbolCmp !== 0) return symbolCmp;
+        return intervalRank(a.interval) - intervalRank(b.interval);
     }
 
     function collapseRatingToolsOnMobile() {
@@ -251,7 +368,7 @@ document.addEventListener('DOMContentLoaded', () => {
         line.innerHTML = `
             <span class="log-time">${eventTime}</span>
             <span class="log-level">${level}</span>
-            <span class="log-task">${taskLabel}</span>
+            <span class="log-task" title="${taskLabel}">${taskLabel}</span>
             <span class="log-message">${event.message || ''}</span>
         `;
         return line;
@@ -445,7 +562,7 @@ document.addEventListener('DOMContentLoaded', () => {
         syncMobileToolSheets();
         renderRatingTableRows();
         if (predictResultsData.length > 0 || !predictResultsContainer.classList.contains('hidden')) {
-            renderPredictTable();
+            renderPredictResults();
         }
         updateSelectionUI();
     };
@@ -1184,63 +1301,130 @@ document.addEventListener('DOMContentLoaded', () => {
     const inputSymbolsPred = document.getElementById('predict-symbols-input');
     const predictResultsContainer = document.getElementById('predict-results-container');
     const predictTbody = document.getElementById('predict-table-body');
+    const predictBoardContainer = document.getElementById('predict-board-container');
+    const predictSymbolTabs = document.getElementById('predict-symbol-tabs');
+    const predictViewSwitch = document.getElementById('predict-view-switch');
+    const predictResultsMeta = document.getElementById('predict-results-meta');
+    const predictDesktopTable = predictResultsContainer?.querySelector('.desktop-table');
 
     let predictResultsData = [];
-    let predictSortCol = 'risk_level'; // default mapped loosely
+    let predictSortCol = 'trade_setup_valid';
     let predictSortAsc = false;
+    let predictViewMode = 'table';
+    let predictSymbolFilter = 'ALL';
     updatePredictSortControls();
 
-    function renderMobilePredictCards() {
+    function getFilteredPredictResults() {
+        const filtered = predictSymbolFilter === 'ALL'
+            ? predictResultsData
+            : predictResultsData.filter(item => item.symbol === predictSymbolFilter);
+        return [...filtered].sort(comparePredictItems);
+    }
+
+    function renderPredictViewControls(visibleItems = getFilteredPredictResults()) {
+        const symbolCounts = new Map();
+        predictResultsData.forEach(item => {
+            symbolCounts.set(item.symbol, (symbolCounts.get(item.symbol) || 0) + 1);
+        });
+        const sortedSymbols = [...symbolCounts.keys()].sort((a, b) => a.localeCompare(b));
+        if (predictSymbolFilter !== 'ALL' && !symbolCounts.has(predictSymbolFilter)) {
+            predictSymbolFilter = 'ALL';
+        }
+
+        if (predictViewSwitch) {
+            predictViewSwitch.innerHTML = `
+                <button type="button" class="predict-view-btn ${predictViewMode === 'table' ? 'active' : ''}" data-predict-view="table">全部表格</button>
+                <button type="button" class="predict-view-btn ${predictViewMode === 'board' ? 'active' : ''}" data-predict-view="board">分栏聚合</button>
+            `;
+        }
+
+        if (predictSymbolTabs) {
+            const chips = [
+                `<button type="button" class="predict-symbol-chip ${predictSymbolFilter === 'ALL' ? 'active' : ''}" data-predict-symbol="ALL">全部<span class="predict-symbol-chip-count">${predictResultsData.length}</span></button>`
+            ];
+            sortedSymbols.forEach(symbol => {
+                chips.push(
+                    `<button type="button" class="predict-symbol-chip ${predictSymbolFilter === symbol ? 'active' : ''}" data-predict-symbol="${symbol}">${symbol}<span class="predict-symbol-chip-count">${symbolCounts.get(symbol)}</span></button>`
+                );
+            });
+            predictSymbolTabs.innerHTML = chips.join('');
+        }
+
+        if (predictResultsMeta) {
+            if (predictResultsData.length === 0) {
+                predictResultsMeta.textContent = '等待预测结果';
+                return;
+            }
+            const symbolScope = predictSymbolFilter === 'ALL'
+                ? `全部 ${symbolCounts.size} 个交易对`
+                : `${predictSymbolFilter} 多周期视图`;
+            const viewLabel = predictViewMode === 'board' ? '分栏聚合' : (isMobileViewport() ? '移动卡片' : '表格总览');
+            predictResultsMeta.textContent = `${visibleItems.length} / ${predictResultsData.length} 条结果 · ${symbolScope} · ${viewLabel}`;
+        }
+    }
+
+    function renderMobilePredictCards(items) {
         if (!predictMobileList) return;
 
-        if (predictResultsData.length === 0) {
+        if (items.length === 0) {
             const empty = document.createElement('div');
             empty.className = 'mobile-empty-state';
-            empty.textContent = '还没有预测结果';
+            empty.textContent = '当前筛选下没有预测结果';
             predictMobileList.replaceChildren(empty);
             return;
         }
 
         const fragment = document.createDocumentFragment();
-        predictResultsData.forEach(item => {
+        items.forEach(item => {
+            const context = buildPredictContext(item);
             const card = document.createElement('article');
             card.className = 'mobile-predict-card';
             card.innerHTML = `
-                <div class="mobile-card-header">
-                    <div class="mobile-card-head">
+                <div class="terminal-card-top">
+                    <div class="terminal-symbol-stack">
                         <div class="mobile-card-symbol-row">
-                            <span class="mobile-card-symbol">${item.symbol}</span>
+                            <span class="mobile-card-symbol">${compactSymbol(item.symbol)}</span>
                             <span class="interval-chip">${item.interval}</span>
                         </div>
-                        <span class="mobile-card-subtitle">
-                            状态 ${(item.status || 'ok').toUpperCase()}
-                        </span>
+                        <span class="terminal-card-status">${(item.status || 'ok').toUpperCase()}</span>
                     </div>
-                    <div class="mobile-card-actions">
-                        ${buildRiskBadge(item.risk_level)}
-                    </div>
-                </div>
-                <div class="mobile-card-grid">
-                    <div class="mobile-metric">
-                        <span class="mobile-metric-label">暴涨概率</span>
-                        <span class="mobile-metric-value txt-green">${formatFixed(item.surge_prob, 1, '0.0')}%</span>
-                    </div>
-                    <div class="mobile-metric">
-                        <span class="mobile-metric-label">暴跌概率</span>
-                        <span class="mobile-metric-value txt-red">${formatFixed(item.crash_prob, 1, '0.0')}%</span>
-                    </div>
-                    <div class="mobile-metric">
-                        <span class="mobile-metric-label">RSI</span>
-                        <span class="mobile-metric-value">${Number.isFinite(Number(item.rsi)) ? formatFixed(item.rsi, 1, '--') : '--'}</span>
-                    </div>
-                    <div class="mobile-metric">
-                        <span class="mobile-metric-label">Vol Breakout</span>
-                        <span class="mobile-metric-value">${Number.isFinite(Number(item.vol_breakout)) ? formatFixed(item.vol_breakout, 1, '--') : '--'}x</span>
+                    <div class="terminal-card-actions">
+                        ${buildSignalBadge(item.trade_bias)}
+                        ${buildSetupBadge(item.trade_setup_valid)}
                     </div>
                 </div>
-                <div class="mobile-card-footer">
-                    <span class="mobile-card-meta">历史置信样本 ${item.hist_confidence ?? '--'}</span>
-                    <span class="mobile-card-meta">${item.profile_valid_until ? `有效至 ${formatDateTime(item.profile_valid_until)}` : ''}</span>
+                <div class="terminal-prob-row">
+                    <div class="terminal-prob-chip long">
+                        <span class="terminal-prob-label">涨</span>
+                        <span class="terminal-prob-value">${formatFixed(item.surge_prob, 1, '0.0')}%</span>
+                    </div>
+                    <div class="terminal-prob-chip short">
+                        <span class="terminal-prob-label">跌</span>
+                        <span class="terminal-prob-value">${formatFixed(item.crash_prob, 1, '0.0')}%</span>
+                    </div>
+                </div>
+                <div class="terminal-stat-grid">
+                    <div class="terminal-stat-cell">
+                        <span class="terminal-stat-key">入场</span>
+                        <span class="terminal-stat-val">${formatPrice(item.entry_trigger_price, '--')}</span>
+                    </div>
+                    <div class="terminal-stat-cell">
+                        <span class="terminal-stat-key">RR</span>
+                        <span class="terminal-stat-val">${formatRiskReward(item.risk_reward_base)}</span>
+                    </div>
+                    <div class="terminal-stat-cell">
+                        <span class="terminal-stat-key">TP1</span>
+                        <span class="terminal-stat-val">${formatPrice(item.take_profit_price_base, '--')}</span>
+                    </div>
+                    <div class="terminal-stat-cell">
+                        <span class="terminal-stat-key">SL1</span>
+                        <span class="terminal-stat-val">${formatPrice(item.stop_loss_price_base, '--')}</span>
+                    </div>
+                </div>
+                <div class="terminal-card-footer">
+                    <span class="mobile-card-meta mobile-pill-row">${buildConfidencePill(item.guidance_confidence)} ${buildSourcePill(item.guidance_source)}</span>
+                    <span class="terminal-footer-text">${item.liquidity_bucket ? `Bucket ${item.liquidity_bucket}` : 'Bucket --'} / 样本 ${item.guidance_samples ?? '--'}</span>
+                    <span class="terminal-footer-text">${context.trade}</span>
                 </div>
             `;
             fragment.appendChild(card);
@@ -1248,39 +1432,144 @@ document.addEventListener('DOMContentLoaded', () => {
         predictMobileList.replaceChildren(fragment);
     }
 
-    function renderPredictTable() {
+    function renderPredictBoard(items) {
+        if (!predictBoardContainer) return;
+
+        if (items.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'mobile-empty-state';
+            empty.textContent = '当前筛选下没有预测结果';
+            predictBoardContainer.replaceChildren(empty);
+            return;
+        }
+
+        const order = [];
+        items.forEach(item => {
+            if (!order.includes(item.symbol)) order.push(item.symbol);
+        });
+        const grouped = new Map();
+        order.forEach(symbol => grouped.set(symbol, []));
+        items.forEach(item => grouped.get(item.symbol)?.push(item));
+
+        const fragment = document.createDocumentFragment();
+        order.forEach(symbol => {
+            const symbolItems = [...(grouped.get(symbol) || [])].sort((a, b) => intervalRank(a.interval) - intervalRank(b.interval));
+            const validCount = symbolItems.filter(item => item.trade_setup_valid).length;
+            const longCount = symbolItems.filter(item => item.trade_bias === 'long').length;
+            const shortCount = symbolItems.filter(item => item.trade_bias === 'short').length;
+            const bestItem = [...symbolItems].sort(comparePredictItems)[0];
+            const bestContext = bestItem ? buildPredictContext(bestItem) : null;
+
+            const card = document.createElement('section');
+            card.className = `predict-board-card ${validCount > 0 ? 'has-valid-setup' : ''}`;
+            card.innerHTML = `
+                <div class="predict-board-header">
+                    <div class="predict-board-symbol">
+                        <strong>${symbol}</strong>
+                        <span>${symbolItems.length} 个周期 · ${validCount} 个可交易设置</span>
+                    </div>
+                    <div class="trade-pill-stack">
+                        ${bestItem ? buildSignalBadge(bestItem.trade_bias) : ''}
+                        ${bestItem ? buildSetupBadge(bestItem.trade_setup_valid) : ''}
+                    </div>
+                </div>
+                <div class="predict-board-overview">
+                    <span class="predict-board-overview-chip">多头 ${longCount}</span>
+                    <span class="predict-board-overview-chip">空头 ${shortCount}</span>
+                    <span class="predict-board-overview-chip">${bestContext ? bestContext.summary : '等待数据'}</span>
+                </div>
+                <div class="predict-board-rows">
+                    ${symbolItems.map(item => {
+                        const context = buildPredictContext(item);
+                        return `
+                            <article class="predict-board-row ${item.trade_setup_valid ? 'is-tradable' : ''}">
+                                <div class="predict-board-row-head">
+                                    <div class="predict-board-row-left">
+                                        <span class="interval-chip">${item.interval}</span>
+                                        ${buildSignalBadge(item.trade_bias)}
+                                        ${buildSetupBadge(item.trade_setup_valid)}
+                                    </div>
+                                    <div class="predict-board-row-right">
+                                        ${buildConfidencePill(item.guidance_confidence)}
+                                        ${buildSourcePill(item.guidance_source)}
+                                    </div>
+                                </div>
+                                <div class="predict-board-metrics">
+                                    <div class="predict-board-metric">
+                                        <span class="predict-board-metric-label">暴涨 / 暴跌</span>
+                                        <span class="predict-board-metric-value txt-green">${formatFixed(item.surge_prob, 1, '0.0')}% / <span class="txt-red">${formatFixed(item.crash_prob, 1, '0.0')}%</span></span>
+                                    </div>
+                                    <div class="predict-board-metric">
+                                        <span class="predict-board-metric-label">入场 / RR</span>
+                                        <span class="predict-board-metric-value">${formatPrice(item.entry_trigger_price, '--')} / ${formatRiskRewardPair(item.risk_reward_base, item.risk_reward_stretch)}</span>
+                                    </div>
+                                    <div class="predict-board-metric">
+                                        <span class="predict-board-metric-label">止盈 (TP1 / TP2)</span>
+                                        <span class="predict-board-metric-value">${formatPricePair(item.take_profit_price_base, item.take_profit_price_stretch)}</span>
+                                    </div>
+                                    <div class="predict-board-metric">
+                                        <span class="predict-board-metric-label">止损 (SL1 / SL2)</span>
+                                        <span class="predict-board-metric-value">${formatPricePair(item.stop_loss_price_base, item.stop_loss_price_hard)}</span>
+                                    </div>
+                                </div>
+                                <div class="predict-board-summary-line">${context.trade}</div>
+                            </article>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+            fragment.appendChild(card);
+        });
+        predictBoardContainer.replaceChildren(fragment);
+    }
+
+    function renderPredictResults() {
+        const visibleItems = getFilteredPredictResults();
+        renderPredictViewControls(visibleItems);
+
         if (predictResultsData.length === 0) {
+            if (predictBoardContainer) {
+                predictBoardContainer.classList.add('hidden');
+                predictBoardContainer.replaceChildren();
+            }
+            if (predictDesktopTable) {
+                predictDesktopTable.classList.remove('hidden');
+            }
+            if (predictMobileList) predictMobileList.replaceChildren();
             if (isMobileViewport()) {
                 if (predictMobileList && !predictResultsContainer.classList.contains('hidden')) {
-                    renderMobilePredictCards();
+                    renderMobilePredictCards([]);
                 }
                 predictTbody.replaceChildren();
             } else {
-                if (predictMobileList) predictMobileList.replaceChildren();
-                predictTbody.replaceChildren(buildEmptyTableRow(7, '还没有预测结果'));
+                predictTbody.replaceChildren(buildEmptyTableRow(10, '还没有预测结果'));
             }
             return;
         }
 
-        predictResultsData.sort((a, b) => {
-            let valA = a[predictSortCol];
-            let valB = b[predictSortCol];
-
-            if (predictSortCol === 'risk_level') {
-                // sort mapping manually because string enum
-                const w = { 'EXTREME': 3, 'SURGE': 2, 'NEUTRAL': 1, 'UNKNOWN': 0 };
-                valA = w[valA] || 0;
-                valB = w[valB] || 0;
+        if (predictViewMode === 'board') {
+            if (predictDesktopTable) predictDesktopTable.classList.add('hidden');
+            if (predictMobileList) predictMobileList.replaceChildren();
+            predictTbody.replaceChildren();
+            if (predictBoardContainer) {
+                predictBoardContainer.classList.remove('hidden');
+                renderPredictBoard(visibleItems);
             }
+            predictResultsContainer.classList.remove('hidden');
+            return;
+        }
 
-            if (valA < valB) return predictSortAsc ? -1 : 1;
-            if (valA > valB) return predictSortAsc ? 1 : -1;
-            return 0;
-        });
+        if (predictBoardContainer) {
+            predictBoardContainer.classList.add('hidden');
+            predictBoardContainer.replaceChildren();
+        }
+        if (predictDesktopTable) {
+            predictDesktopTable.classList.toggle('hidden', isMobileViewport());
+        }
 
         if (isMobileViewport()) {
             predictTbody.replaceChildren();
-            renderMobilePredictCards();
+            renderMobilePredictCards(visibleItems);
             predictResultsContainer.classList.remove('hidden');
             return;
         }
@@ -1290,13 +1579,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         const fragment = document.createDocumentFragment();
-        predictResultsData.forEach(item => {
-            // Defaults if backend keys missing
+        visibleItems.forEach(item => {
             const sprob = formatFixed(item.surge_prob, 1, '0.0');
             const cprob = formatFixed(item.crash_prob, 1, '0.0');
-            const rsi = Number.isFinite(Number(item.rsi)) ? formatFixed(item.rsi, 1, '--') : '--';
-            const vbreak = Number.isFinite(Number(item.vol_breakout)) ? formatFixed(item.vol_breakout, 1, '--') : '--';
-            const hconf = item.hist_confidence ?? '--';
+            const entryPrice = formatPrice(item.entry_trigger_price, '--');
+            const targetPair = formatPricePair(item.take_profit_price_base, item.take_profit_price_stretch);
+            const invalidationPair = formatPricePair(item.stop_loss_price_base, item.stop_loss_price_hard);
+            const rrPair = formatRiskRewardPair(item.risk_reward_base, item.risk_reward_stretch);
+            const context = buildPredictContext(item);
 
             const row = document.createElement('tr');
             row.innerHTML = `
@@ -1304,9 +1594,25 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td><span class="interval-chip">${item.interval}</span></td>
                 <td class="text-center txt-green probability-cell">${sprob}%</td>
                 <td class="text-center txt-red probability-cell">${cprob}%</td>
-                <td class="text-center">${buildRiskBadge(item.risk_level)}</td>
-                <td class="text-right dim-cell">${rsi} / ${vbreak}x</td>
-                <td class="text-center"><span class="txt-warning">${hconf}</span> 样本</td>
+                <td class="text-center">
+                    <div class="trade-pill-stack">
+                        ${buildSignalBadge(item.trade_bias)}
+                        ${buildSetupBadge(item.trade_setup_valid)}
+                    </div>
+                </td>
+                <td class="text-right mono-cell">${entryPrice}</td>
+                <td class="text-right mono-cell">${targetPair}</td>
+                <td class="text-right mono-cell">${invalidationPair}</td>
+                <td class="text-right mono-cell">${rrPair}</td>
+                <td class="text-right dim-cell">
+                    <div class="predict-context-stack">
+                        <strong>${context.summary}</strong>
+                        <span class="predict-pill-row">${buildConfidencePill(item.guidance_confidence)} ${buildSourcePill(item.guidance_source)}</span>
+                        <span>${context.detail}</span>
+                        <span>${context.extra}</span>
+                        <span>${context.trade}</span>
+                    </div>
+                </td>
             `;
             fragment.appendChild(row);
         });
@@ -1365,10 +1671,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (data.code === 200) {
                 predictResultsData = data.data || [];
-                predictSortCol = 'risk_level';
+                predictSortCol = 'trade_setup_valid';
                 predictSortAsc = false;
+                predictSymbolFilter = 'ALL';
+                predictViewMode = 'table';
                 updatePredictSortControls();
-                renderPredictTable();
+                renderPredictResults();
                 predictResultsContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 logCurrentPhase.textContent = '已完成';
             } else {
@@ -1393,20 +1701,34 @@ document.addEventListener('DOMContentLoaded', () => {
             if (predictSortCol === col) { predictSortAsc = !predictSortAsc; }
             else { predictSortCol = col; predictSortAsc = false; }
             updatePredictSortControls();
-            renderPredictTable();
+            renderPredictResults();
         });
     });
 
     predictMobileSortCol?.addEventListener('change', (event) => {
         predictSortCol = event.target.value;
         updatePredictSortControls();
-        renderPredictTable();
+        renderPredictResults();
     });
 
     predictMobileSortDir?.addEventListener('click', () => {
         predictSortAsc = !predictSortAsc;
         updatePredictSortControls();
-        renderPredictTable();
+        renderPredictResults();
+    });
+
+    predictViewSwitch?.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-predict-view]');
+        if (!button) return;
+        predictViewMode = button.getAttribute('data-predict-view');
+        renderPredictResults();
+    });
+
+    predictSymbolTabs?.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-predict-symbol]');
+        if (!button) return;
+        predictSymbolFilter = button.getAttribute('data-predict-symbol');
+        renderPredictResults();
     });
 
 
@@ -1432,11 +1754,38 @@ document.addEventListener('DOMContentLoaded', () => {
                     document.getElementById('cfg_pred_surge_pct').value = p.surge_threshold_pct;
                     document.getElementById('cfg_pred_crash_pct').value = p.crash_threshold_pct;
                     document.getElementById('cfg_pred_bg').value = p.bg_analyze_interval;
+                    document.getElementById('cfg_pred_dynamic_enabled').checked = Boolean(p.dynamic_threshold_enabled);
+                    document.getElementById('cfg_pred_vol_window').value = p.volatility_window;
+                    document.getElementById('cfg_pred_liq_high').value = p.liquidity_bucket_high_quote_volume_24h;
+                    document.getElementById('cfg_pred_liq_mid').value = p.liquidity_bucket_mid_quote_volume_24h;
+                    document.getElementById('cfg_pred_mul_high').value = p.high_liquidity_threshold_multiplier;
+                    document.getElementById('cfg_pred_mul_mid').value = p.mid_liquidity_threshold_multiplier;
+                    document.getElementById('cfg_pred_mul_low').value = p.low_liquidity_threshold_multiplier;
                 }
             }
         } catch (e) {
             console.error('Fetch config error:', e);
         }
+    }
+
+    function resetPredictResultsState() {
+        predictResultsData = [];
+        predictViewMode = 'table';
+        predictSymbolFilter = 'ALL';
+        if (predictResultsContainer) {
+            predictResultsContainer.classList.add('hidden');
+        }
+        if (predictTbody) {
+            predictTbody.replaceChildren();
+        }
+        if (predictMobileList) {
+            predictMobileList.replaceChildren();
+        }
+        if (predictBoardContainer) {
+            predictBoardContainer.classList.add('hidden');
+            predictBoardContainer.replaceChildren();
+        }
+        renderPredictViewControls([]);
     }
 
     async function saveConfig(blockName) {
@@ -1456,7 +1805,14 @@ document.addEventListener('DOMContentLoaded', () => {
                     look_ahead_bars: parseInt(document.getElementById('cfg_pred_lookahead').value) || 6,
                     surge_threshold_pct: parseFloat(document.getElementById('cfg_pred_surge_pct').value) || 2.0,
                     crash_threshold_pct: parseFloat(document.getElementById('cfg_pred_crash_pct').value) || -2.0,
-                    bg_analyze_interval: document.getElementById('cfg_pred_bg').value
+                    bg_analyze_interval: document.getElementById('cfg_pred_bg').value,
+                    dynamic_threshold_enabled: document.getElementById('cfg_pred_dynamic_enabled').checked,
+                    volatility_window: parseInt(document.getElementById('cfg_pred_vol_window').value) || 20,
+                    liquidity_bucket_high_quote_volume_24h: parseFloat(document.getElementById('cfg_pred_liq_high').value) || 250000000.0,
+                    liquidity_bucket_mid_quote_volume_24h: parseFloat(document.getElementById('cfg_pred_liq_mid').value) || 40000000.0,
+                    high_liquidity_threshold_multiplier: parseFloat(document.getElementById('cfg_pred_mul_high').value) || 1.8,
+                    mid_liquidity_threshold_multiplier: parseFloat(document.getElementById('cfg_pred_mul_mid').value) || 1.6,
+                    low_liquidity_threshold_multiplier: parseFloat(document.getElementById('cfg_pred_mul_low').value) || 1.4
                 }
             };
         }
@@ -1469,9 +1825,14 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             const d = await res.json();
             if (d.code === 200) {
-                showToast('配置已保存', '新配置已提交，后台将按新参数执行。', 'success');
-                // automatically re-trigger analysis on save
-                loadRatingData();
+                await fetchConfig();
+                if (blockName === 'predict') {
+                    resetPredictResultsState();
+                    showToast('预测参数已保存', '新参数已生效。旧预测结果已清空，请重新运行预测。', 'success');
+                } else {
+                    showToast('配置已保存', '新配置已提交，后台将按新参数执行。', 'success');
+                    loadRatingData();
+                }
             } else {
                 showToast('保存失败', d.msg || '配置保存失败', 'warn');
             }

@@ -18,11 +18,18 @@ class RatingConfigPatch(BaseModel):
 
 
 class PredictConfigPatch(BaseModel):
-    look_ahead_bars: int | None = None
+    look_ahead_bars: int | None = Field(default=None, ge=1)
     surge_threshold_pct: float | None = None
     crash_threshold_pct: float | None = None
     bg_analyze_interval: str | None = None
-    max_age_bars: int | None = None
+    max_age_bars: int | None = Field(default=None, ge=1)
+    dynamic_threshold_enabled: bool | None = None
+    volatility_window: int | None = Field(default=None, ge=5)
+    liquidity_bucket_high_quote_volume_24h: float | None = Field(default=None, gt=0)
+    liquidity_bucket_mid_quote_volume_24h: float | None = Field(default=None, gt=0)
+    high_liquidity_threshold_multiplier: float | None = Field(default=None, gt=0)
+    mid_liquidity_threshold_multiplier: float | None = Field(default=None, gt=0)
+    low_liquidity_threshold_multiplier: float | None = Field(default=None, gt=0)
 
     @field_validator("surge_threshold_pct")
     @classmethod

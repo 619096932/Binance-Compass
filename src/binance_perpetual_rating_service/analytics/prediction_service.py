@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import shutil
 from datetime import timedelta
 from pathlib import Path
@@ -31,6 +32,11 @@ FEATURE_ORDER = [
     "past_return_4bars",
     "atr_ratio",
     "vol_breakout",
+    "volatility_ref",
+    "estimated_daily_quote_volume_log",
+    "liquidity_bucket_code",
+    "surge_trigger_pct",
+    "crash_trigger_abs_pct",
 ]
 
 
@@ -280,11 +286,19 @@ class PredictionService:
                 max(120, self.config.predict.look_ahead_bars + 80),
                 cache_ttl_seconds=3,
             )
-            latest_feature = self._extract_latest_feature(candles)
+            latest_feature = self._extract_latest_feature(candles, interval)
             if latest_feature is None:
-                result = self._rule_fallback(symbol, interval, {}, hist_confidence=0, model_profile="fallback")
+                result = self._rule_fallback(
+                    symbol,
+                    interval,
+                    {},
+                    hist_confidence=0,
+                    model_profile="fallback",
+                    guidance={},
+                )
                 self._attach_result_metadata(result, interval=interval, manifest=manifest, candles=candles)
                 return result
+            guidance = self._build_price_guidance(candles, interval, latest_feature)
 
             await self._log(
                 task_id=task_id,
@@ -300,7 +314,7 @@ class PredictionService:
                 },
             )
 
-            source = "model"
+            prediction_source = "model"
             if bundle is None:
                 result = self._rule_fallback(
                     symbol,
@@ -308,34 +322,34 @@ class PredictionService:
                     latest_feature,
                     hist_confidence=latest_feature["hist_confidence"],
                     model_profile=manifest.get("config_hash", "fallback") if manifest else "fallback",
+                    guidance=guidance,
                 )
             else:
                 scaler = bundle.scaler
                 transformed = scaler.transform(latest_feature)
                 if _is_placeholder(bundle):
-                    source = "rule_fallback"
+                    prediction_source = "rule_fallback"
                     result = self._rule_fallback(
                         symbol,
                         interval,
                         latest_feature,
                         hist_confidence=latest_feature["hist_confidence"],
                         model_profile=manifest.get("config_hash", "fallback"),
+                        guidance=guidance,
                     )
                 else:
                     surge_prob = clamp(bundle.surge_model.predict_probability(transformed) * 100.0, 0.0, 100.0)
                     crash_prob = clamp(bundle.crash_model.predict_probability(transformed) * 100.0, 0.0, 100.0)
-                    result = PredictionResult(
+                    result = self._build_prediction_result(
                         symbol=symbol,
                         interval=interval,
                         surge_prob=surge_prob,
                         crash_prob=crash_prob,
-                        risk_level=_risk_level(surge_prob, crash_prob),
-                        rsi=latest_feature["rsi"],
-                        vol_breakout=latest_feature["vol_breakout"],
-                        hist_confidence=latest_feature["hist_confidence"],
-                        source=source,
+                        source=prediction_source,
                         model_profile=manifest.get("config_hash", "fallback"),
-                        diagnostics=latest_feature,
+                        features=latest_feature,
+                        hist_confidence=latest_feature["hist_confidence"],
+                        guidance=guidance,
                     )
             self._attach_result_metadata(result, interval=interval, manifest=manifest, candles=candles)
             await self.store.append(self._history_path(symbol, interval), [self._result_record(result)])
@@ -415,7 +429,7 @@ class PredictionService:
             self.config.predict.train_window_bars + self.config.predict.look_ahead_bars + 80,
             cache_ttl_seconds=15,
         )
-        dataset = self._build_dataset(candles)
+        dataset = self._build_dataset(candles, interval)
         train_data_start_time = candles[0].open_time.isoformat() if candles else ensure_ts()
         train_data_end_time = self._kline_close_time(candles[-1], interval).isoformat() if candles else ensure_ts()
         if len(dataset) < 100:
@@ -497,52 +511,71 @@ class PredictionService:
         )
         return bundle, manifest
 
-    def _build_dataset(self, candles: list[Candle]) -> list[dict[str, Any]]:
+    def _build_dataset(self, candles: list[Candle], interval: str) -> list[dict[str, Any]]:
         look_ahead = self.config.predict.look_ahead_bars
         start_index = 60
         dataset: list[dict[str, Any]] = []
         for idx in range(start_index, len(candles) - look_ahead):
-            features = self._extract_features_at(candles, idx)
+            features = self._extract_features_at(candles, interval, idx)
             if features is None:
                 continue
             current_close = candles[idx].close
-            future_close = candles[idx + look_ahead].close
-            future_return_pct = ((future_close / current_close) - 1.0) * 100.0 if current_close else 0.0
+            future_window = candles[idx + 1 : idx + look_ahead + 1]
+            if not future_window or current_close == 0:
+                continue
+            future_high = max(item.high for item in future_window)
+            future_low = min(item.low for item in future_window)
+            future_max_return_pct = ((future_high / current_close) - 1.0) * 100.0
+            future_min_return_pct = ((future_low / current_close) - 1.0) * 100.0
+            surge_trigger_pct = float(features.get("surge_trigger_pct", abs(self.config.predict.surge_threshold_pct)))
+            crash_trigger_pct = float(features.get("crash_trigger_pct", self.config.predict.crash_threshold_pct))
             dataset.append(
                 {
                     "features": features,
-                    "crash_label": 1 if future_return_pct <= self.config.predict.crash_threshold_pct else 0,
-                    "surge_label": 1 if future_return_pct >= self.config.predict.surge_threshold_pct else 0,
+                    "future_max_return_pct": future_max_return_pct,
+                    "future_min_return_pct": future_min_return_pct,
+                    "crash_label": 1 if future_min_return_pct <= crash_trigger_pct else 0,
+                    "surge_label": 1 if future_max_return_pct >= surge_trigger_pct else 0,
                 }
             )
         self._attach_hist_confidence(dataset)
         return dataset[-self.config.predict.train_window_bars :]
 
-    def _extract_latest_feature(self, candles: list[Candle]) -> dict[str, float] | None:
+    def _extract_latest_feature(self, candles: list[Candle], interval: str) -> dict[str, Any] | None:
         if len(candles) <= 60:
             return None
-        latest = self._extract_features_at(candles, len(candles) - 1)
+        latest = self._extract_features_at(candles, interval, len(candles) - 1)
         if latest is None:
             return None
-        history: list[dict[str, float]] = []
+        history: list[dict[str, Any]] = []
         for idx in range(max(60, len(candles) - 301), len(candles) - 1):
-            sample = self._extract_features_at(candles, idx)
+            sample = self._extract_features_at(candles, interval, idx)
             if sample is not None:
                 history.append(sample)
         latest["hist_confidence"] = _similar_sample_count(history, latest)
         return latest
 
-    def _extract_features_at(self, candles: list[Candle], index: int) -> dict[str, float] | None:
+    def _extract_features_at(self, candles: list[Candle], interval: str, index: int) -> dict[str, Any] | None:
         if index < 60:
             return None
         window = candles[index - 60 : index + 1]
         closes = [item.close for item in window]
         volumes = [item.volume for item in window]
+        current_close = candles[index].close
         atr_now = atr_value(window, period=14)
         atr_series = [atr_value(window[max(0, pos - 20) : pos + 1], period=14) for pos in range(20, len(window))]
         atr_mean = mean([value for value in atr_series if value > 0]) or atr_now or 1.0
         volatility_long = recent_volatility(closes, window=20)
         volatility_short = recent_volatility(closes, window=5)
+        volatility_ref = recent_volatility(closes, window=self.config.predict.volatility_window)
+        estimated_daily_quote_volume = self._estimate_daily_quote_volume(candles, interval, index)
+        liquidity_bucket = self._resolve_liquidity_bucket(estimated_daily_quote_volume)
+        trigger_multiplier = self._bucket_threshold_multiplier(liquidity_bucket)
+        raw_trigger_pct = 0.0
+        if self.config.predict.dynamic_threshold_enabled:
+            raw_trigger_pct = volatility_ref * math.sqrt(max(self.config.predict.look_ahead_bars, 1)) * trigger_multiplier * 100.0
+        surge_trigger_pct = max(abs(self.config.predict.surge_threshold_pct), raw_trigger_pct)
+        crash_trigger_pct = -max(abs(self.config.predict.crash_threshold_pct), raw_trigger_pct)
         feature = {
             "rsi": rsi(closes, period=14),
             "atr": atr_now,
@@ -557,6 +590,16 @@ class PredictionService:
             "past_return_4bars": _past_return(closes, 4),
             "atr_ratio": atr_now / atr_mean if atr_mean else 1.0,
             "vol_breakout": volatility_short / volatility_long if volatility_long > 0 else 1.0,
+            "volatility_ref": volatility_ref,
+            "estimated_daily_quote_volume": estimated_daily_quote_volume,
+            "estimated_daily_quote_volume_log": math.log10(max(estimated_daily_quote_volume, 1.0)),
+            "liquidity_bucket": liquidity_bucket,
+            "liquidity_bucket_code": self._liquidity_bucket_code(liquidity_bucket),
+            "surge_trigger_pct": surge_trigger_pct,
+            "crash_trigger_pct": crash_trigger_pct,
+            "crash_trigger_abs_pct": abs(crash_trigger_pct),
+            "current_close": current_close,
+            "label_mode": self.config.predict.label_mode,
             "hist_confidence": 0,
         }
         feature["macd"], feature["macd_signal"], feature["macd_hist"] = macd(closes)
@@ -573,10 +616,11 @@ class PredictionService:
         self,
         symbol: str,
         interval: str,
-        features: dict[str, float],
+        features: dict[str, Any],
         *,
         hist_confidence: int,
         model_profile: str,
+        guidance: dict[str, Any],
     ) -> PredictionResult:
         rsi_value = features.get("rsi", 50.0)
         macd_hist = features.get("macd_hist", 0.0)
@@ -600,19 +644,377 @@ class PredictionService:
         bearish_bias += clamp((vol_breakout - 1.0) * max(-past_return_4, 0.0) * 8.0, 0.0, 1.2)
         surge_prob = clamp(18.0 + bullish_bias * 18.0, 0.0, 95.0)
         crash_prob = clamp(18.0 + bearish_bias * 18.0, 0.0, 95.0)
+        return self._build_prediction_result(
+            symbol=symbol,
+            interval=interval,
+            surge_prob=surge_prob,
+            crash_prob=crash_prob,
+            source="rule_fallback",
+            model_profile=model_profile,
+            features=features,
+            hist_confidence=hist_confidence,
+            guidance=guidance,
+        )
+
+    def _build_prediction_result(
+        self,
+        *,
+        symbol: str,
+        interval: str,
+        surge_prob: float,
+        crash_prob: float,
+        source: str,
+        model_profile: str,
+        features: dict[str, Any],
+        hist_confidence: int,
+        guidance: dict[str, Any],
+    ) -> PredictionResult:
+        diagnostics = dict(features)
+        guidance_samples = int(guidance.get("guidance_samples", 0))
+        guidance_source = str(guidance.get("guidance_source", "threshold_fallback"))
+        guidance_confidence = self._resolve_guidance_confidence(
+            guidance_source=guidance_source,
+            guidance_samples=guidance_samples,
+            hist_confidence=hist_confidence,
+            prediction_source=source,
+        )
+        trade_plan = self._build_trade_plan(
+            surge_prob=surge_prob,
+            crash_prob=crash_prob,
+            guidance=guidance,
+            guidance_source=guidance_source,
+            guidance_confidence=guidance_confidence,
+        )
+        if guidance_samples:
+            diagnostics["guidance_samples"] = guidance_samples
+        diagnostics["guidance_source"] = guidance_source
+        diagnostics["guidance_confidence"] = guidance_confidence
+        diagnostics["trade_bias"] = trade_plan["trade_bias"]
+        diagnostics["trade_setup_valid"] = trade_plan["trade_setup_valid"]
+        if trade_plan.get("risk_reward_base") is not None:
+            diagnostics["risk_reward_base"] = trade_plan["risk_reward_base"]
+        if trade_plan.get("risk_reward_stretch") is not None:
+            diagnostics["risk_reward_stretch"] = trade_plan["risk_reward_stretch"]
         return PredictionResult(
             symbol=symbol,
             interval=interval,
             surge_prob=surge_prob,
             crash_prob=crash_prob,
             risk_level=_risk_level(surge_prob, crash_prob),
-            rsi=rsi_value,
-            vol_breakout=vol_breakout,
+            rsi=float(features.get("rsi", 50.0)),
+            vol_breakout=float(features.get("vol_breakout", 1.0)),
             hist_confidence=hist_confidence,
-            source="rule_fallback",
+            source=source,
             model_profile=model_profile,
-            diagnostics=features,
+            label_mode=str(features.get("label_mode", self.config.predict.label_mode)),
+            liquidity_bucket=str(features.get("liquidity_bucket", "")) or None,
+            volatility_ref=_to_float_or_none(features.get("volatility_ref")),
+            surge_trigger_pct=_to_float_or_none(features.get("surge_trigger_pct")),
+            crash_trigger_pct=_to_float_or_none(features.get("crash_trigger_pct")),
+            surge_trigger_price=_to_float_or_none(guidance.get("surge_trigger_price")),
+            crash_trigger_price=_to_float_or_none(guidance.get("crash_trigger_price")),
+            target_price_base=_to_float_or_none(trade_plan.get("take_profit_price_base")),
+            target_price_stretch=_to_float_or_none(trade_plan.get("take_profit_price_stretch")),
+            invalidation_price_base=_to_float_or_none(trade_plan.get("stop_loss_price_base")),
+            invalidation_price_stretch=_to_float_or_none(trade_plan.get("stop_loss_price_hard")),
+            guidance_samples=guidance_samples,
+            guidance_source=guidance_source,
+            guidance_confidence=guidance_confidence,
+            trade_bias=str(trade_plan.get("trade_bias", "neutral")),
+            trade_setup_valid=bool(trade_plan.get("trade_setup_valid", False)),
+            entry_trigger_price=_to_float_or_none(trade_plan.get("entry_trigger_price")),
+            take_profit_price_base=_to_float_or_none(trade_plan.get("take_profit_price_base")),
+            take_profit_price_stretch=_to_float_or_none(trade_plan.get("take_profit_price_stretch")),
+            stop_loss_price_base=_to_float_or_none(trade_plan.get("stop_loss_price_base")),
+            stop_loss_price_hard=_to_float_or_none(trade_plan.get("stop_loss_price_hard")),
+            risk_reward_base=_to_float_or_none(trade_plan.get("risk_reward_base")),
+            risk_reward_stretch=_to_float_or_none(trade_plan.get("risk_reward_stretch")),
+            trade_summary=str(trade_plan.get("trade_summary", "")) or None,
+            diagnostics=diagnostics,
         )
+
+    def _build_price_guidance(self, candles: list[Candle], interval: str, latest_feature: dict[str, Any]) -> dict[str, Any]:
+        guidance: dict[str, Any] = {
+            "guidance_samples": 0,
+            "guidance_source": "threshold_fallback",
+        }
+        current_price = float(latest_feature.get("current_close", candles[-1].close if candles else 0.0) or 0.0)
+        if current_price <= 0:
+            return guidance
+
+        surge_trigger_pct = _to_float_or_none(latest_feature.get("surge_trigger_pct"))
+        crash_trigger_pct = _to_float_or_none(latest_feature.get("crash_trigger_pct"))
+        if surge_trigger_pct is not None:
+            guidance["surge_trigger_price"] = _project_price(current_price, surge_trigger_pct)
+        if crash_trigger_pct is not None:
+            guidance["crash_trigger_price"] = _project_price(current_price, crash_trigger_pct)
+
+        look_ahead = self.config.predict.look_ahead_bars
+        max_returns: list[float] = []
+        min_returns: list[float] = []
+        for idx in range(max(60, len(candles) - 301), len(candles) - look_ahead):
+            sample = self._extract_features_at(candles, interval, idx)
+            if sample is None or not _is_matching_projection_sample(sample, latest_feature):
+                continue
+            sample_close = candles[idx].close
+            future_window = candles[idx + 1 : idx + look_ahead + 1]
+            if not future_window or sample_close == 0:
+                continue
+            max_returns.append(((max(item.high for item in future_window) / sample_close) - 1.0) * 100.0)
+            min_returns.append(((min(item.low for item in future_window) / sample_close) - 1.0) * 100.0)
+
+        guidance["guidance_samples"] = len(max_returns)
+        if len(max_returns) < 2 or len(min_returns) < 2:
+            self._apply_projection_fallback_guidance(
+                guidance,
+                current_price=current_price,
+                surge_trigger_pct=surge_trigger_pct,
+                crash_trigger_pct=crash_trigger_pct,
+            )
+            return guidance
+
+        up_trigger = surge_trigger_pct or abs(self.config.predict.surge_threshold_pct)
+        down_trigger = abs(crash_trigger_pct or self.config.predict.crash_threshold_pct)
+        up_extension = max(up_trigger * 0.35, 0.35)
+        down_extension = max(down_trigger * 0.35, 0.35)
+
+        long_target_base_pct = max(_percentile(max_returns, 0.5), up_trigger + up_extension)
+        long_target_stretch_pct = max(_percentile(max_returns, 0.8), long_target_base_pct + up_extension * 0.6)
+        long_invalidation_base_pct = min(crash_trigger_pct or -0.05, _percentile(min_returns, 0.5), -0.05)
+        long_invalidation_stretch_pct = min(long_invalidation_base_pct, _percentile(min_returns, 0.2))
+
+        short_target_base_pct = min(_percentile(min_returns, 0.5), -(down_trigger + down_extension))
+        short_target_stretch_pct = min(_percentile(min_returns, 0.2), short_target_base_pct - down_extension * 0.6)
+        short_invalidation_base_pct = max(surge_trigger_pct or 0.05, _percentile(max_returns, 0.5), 0.05)
+        short_invalidation_stretch_pct = max(short_invalidation_base_pct, _percentile(max_returns, 0.8))
+
+        guidance["guidance_source"] = "historical_projection"
+        guidance["long_target_price_base"] = _project_price(current_price, long_target_base_pct)
+        guidance["long_target_price_stretch"] = _project_price(current_price, long_target_stretch_pct)
+        guidance["long_invalidation_price_base"] = _project_price(current_price, long_invalidation_base_pct)
+        guidance["long_invalidation_price_stretch"] = _project_price(current_price, long_invalidation_stretch_pct)
+        guidance["short_target_price_base"] = _project_price(current_price, short_target_base_pct)
+        guidance["short_target_price_stretch"] = _project_price(current_price, short_target_stretch_pct)
+        guidance["short_invalidation_price_base"] = _project_price(current_price, short_invalidation_base_pct)
+        guidance["short_invalidation_price_stretch"] = _project_price(current_price, short_invalidation_stretch_pct)
+        guidance["target_price_base"] = guidance["long_target_price_base"]
+        guidance["target_price_stretch"] = guidance["long_target_price_stretch"]
+        guidance["invalidation_price_base"] = guidance["long_invalidation_price_base"]
+        guidance["invalidation_price_stretch"] = guidance["long_invalidation_price_stretch"]
+        return guidance
+
+    def _apply_projection_fallback_guidance(
+        self,
+        guidance: dict[str, Any],
+        *,
+        current_price: float,
+        surge_trigger_pct: float | None,
+        crash_trigger_pct: float | None,
+    ) -> None:
+        fallback_up = surge_trigger_pct or abs(self.config.predict.surge_threshold_pct)
+        fallback_down = crash_trigger_pct or self.config.predict.crash_threshold_pct
+        up_extension = max(abs(fallback_up) * 0.35, 0.35)
+        down_extension = max(abs(fallback_down) * 0.35, 0.35)
+        long_target_base_pct = fallback_up + up_extension
+        long_target_stretch_pct = long_target_base_pct + max(up_extension * 0.8, 0.35)
+        long_invalidation_base_pct = fallback_down
+        long_invalidation_stretch_pct = fallback_down - max(down_extension * 0.8, 0.35)
+        short_target_base_pct = fallback_down - down_extension
+        short_target_stretch_pct = short_target_base_pct - max(down_extension * 0.8, 0.35)
+        short_invalidation_base_pct = fallback_up
+        short_invalidation_stretch_pct = fallback_up + max(up_extension * 0.8, 0.35)
+
+        guidance["guidance_source"] = "threshold_fallback"
+        guidance["long_target_price_base"] = _project_price(current_price, long_target_base_pct)
+        guidance["long_target_price_stretch"] = _project_price(current_price, long_target_stretch_pct)
+        guidance["long_invalidation_price_base"] = _project_price(current_price, long_invalidation_base_pct)
+        guidance["long_invalidation_price_stretch"] = _project_price(current_price, long_invalidation_stretch_pct)
+        guidance["short_target_price_base"] = _project_price(current_price, short_target_base_pct)
+        guidance["short_target_price_stretch"] = _project_price(current_price, short_target_stretch_pct)
+        guidance["short_invalidation_price_base"] = _project_price(current_price, short_invalidation_base_pct)
+        guidance["short_invalidation_price_stretch"] = _project_price(current_price, short_invalidation_stretch_pct)
+        guidance["target_price_base"] = guidance["long_target_price_base"]
+        guidance["target_price_stretch"] = guidance["long_target_price_stretch"]
+        guidance["invalidation_price_base"] = guidance["long_invalidation_price_base"]
+        guidance["invalidation_price_stretch"] = guidance["long_invalidation_price_stretch"]
+
+    def _resolve_guidance_confidence(
+        self,
+        *,
+        guidance_source: str,
+        guidance_samples: int,
+        hist_confidence: int,
+        prediction_source: str,
+    ) -> str:
+        if (
+            guidance_source == "historical_projection"
+            and guidance_samples >= 8
+            and hist_confidence >= 5
+            and prediction_source == "model"
+        ):
+            return "high"
+        if guidance_source == "historical_projection" and guidance_samples >= 4:
+            return "medium"
+        if guidance_source == "threshold_fallback" and hist_confidence >= 8 and prediction_source == "model":
+            return "medium"
+        return "low"
+
+    @staticmethod
+    def _select_trade_bias(surge_prob: float, crash_prob: float) -> str:
+        if surge_prob - crash_prob >= 3.0:
+            return "long"
+        if crash_prob - surge_prob >= 3.0:
+            return "short"
+        return "neutral"
+
+    def _build_trade_plan(
+        self,
+        *,
+        surge_prob: float,
+        crash_prob: float,
+        guidance: dict[str, Any],
+        guidance_source: str,
+        guidance_confidence: str,
+    ) -> dict[str, Any]:
+        trade_bias = self._select_trade_bias(surge_prob, crash_prob)
+        source_label = "历史投影" if guidance_source == "historical_projection" else "阈值兜底"
+        confidence_label = {
+            "high": "高置信",
+            "medium": "中置信",
+            "low": "低置信",
+        }.get(guidance_confidence, "低置信")
+
+        if trade_bias == "long":
+            entry_trigger_price = _to_float_or_none(guidance.get("surge_trigger_price"))
+            take_profit_price_base = _to_float_or_none(guidance.get("long_target_price_base"))
+            take_profit_price_stretch = _to_float_or_none(guidance.get("long_target_price_stretch"))
+            stop_loss_price_base = _to_float_or_none(guidance.get("long_invalidation_price_base"))
+            stop_loss_price_hard = _to_float_or_none(guidance.get("long_invalidation_price_stretch"))
+            dominant_prob = surge_prob
+            edge = surge_prob - crash_prob
+            verb = "做多"
+            trigger_phrase = "站上"
+        elif trade_bias == "short":
+            entry_trigger_price = _to_float_or_none(guidance.get("crash_trigger_price"))
+            take_profit_price_base = _to_float_or_none(guidance.get("short_target_price_base"))
+            take_profit_price_stretch = _to_float_or_none(guidance.get("short_target_price_stretch"))
+            stop_loss_price_base = _to_float_or_none(guidance.get("short_invalidation_price_base"))
+            stop_loss_price_hard = _to_float_or_none(guidance.get("short_invalidation_price_stretch"))
+            dominant_prob = crash_prob
+            edge = crash_prob - surge_prob
+            verb = "做空"
+            trigger_phrase = "跌破"
+        else:
+            return {
+                "trade_bias": "neutral",
+                "trade_setup_valid": False,
+                "entry_trigger_price": None,
+                "take_profit_price_base": None,
+                "take_profit_price_stretch": None,
+                "stop_loss_price_base": None,
+                "stop_loss_price_hard": None,
+                "risk_reward_base": None,
+                "risk_reward_stretch": None,
+                "trade_summary": (
+                    "观望: 多空优势不足。"
+                    f" 多触发 {_format_price_text(guidance.get('surge_trigger_price'))}"
+                    f" / 空触发 {_format_price_text(guidance.get('crash_trigger_price'))}"
+                    f" / {confidence_label} / {source_label}"
+                ),
+            }
+
+        risk_reward_base = self._risk_reward(
+            trade_bias=trade_bias,
+            entry_trigger_price=entry_trigger_price,
+            take_profit_price=take_profit_price_base,
+            stop_loss_price=stop_loss_price_base,
+        )
+        risk_reward_stretch = self._risk_reward(
+            trade_bias=trade_bias,
+            entry_trigger_price=entry_trigger_price,
+            take_profit_price=take_profit_price_stretch,
+            stop_loss_price=stop_loss_price_hard,
+        )
+        trade_setup_valid = (
+            dominant_prob >= 45.0
+            and edge >= 8.0
+            and guidance_confidence in {"high", "medium"}
+            and risk_reward_base is not None
+            and risk_reward_base >= 1.2
+        )
+        validity_label = "可交易" if trade_setup_valid else "仅观察"
+        trade_summary = (
+            f"{verb}{validity_label}: {trigger_phrase} {_format_price_text(entry_trigger_price)} 后看 "
+            f"{_format_price_text(take_profit_price_base)} / {_format_price_text(take_profit_price_stretch)}, "
+            f"失效 {_format_price_text(stop_loss_price_base)} / {_format_price_text(stop_loss_price_hard)}, "
+            f"RR {_format_rr_text(risk_reward_base)} / {_format_rr_text(risk_reward_stretch)}, "
+            f"{confidence_label} / {source_label}"
+        )
+        return {
+            "trade_bias": trade_bias,
+            "trade_setup_valid": trade_setup_valid,
+            "entry_trigger_price": entry_trigger_price,
+            "take_profit_price_base": take_profit_price_base,
+            "take_profit_price_stretch": take_profit_price_stretch,
+            "stop_loss_price_base": stop_loss_price_base,
+            "stop_loss_price_hard": stop_loss_price_hard,
+            "risk_reward_base": risk_reward_base,
+            "risk_reward_stretch": risk_reward_stretch,
+            "trade_summary": trade_summary,
+        }
+
+    @staticmethod
+    def _risk_reward(
+        *,
+        trade_bias: str,
+        entry_trigger_price: float | None,
+        take_profit_price: float | None,
+        stop_loss_price: float | None,
+    ) -> float | None:
+        if (
+            entry_trigger_price is None
+            or take_profit_price is None
+            or stop_loss_price is None
+        ):
+            return None
+        if trade_bias == "long":
+            reward = take_profit_price - entry_trigger_price
+            risk = entry_trigger_price - stop_loss_price
+        else:
+            reward = entry_trigger_price - take_profit_price
+            risk = stop_loss_price - entry_trigger_price
+        if reward <= 0.0 or risk <= 0.0:
+            return None
+        return reward / risk
+
+    def _estimate_daily_quote_volume(self, candles: list[Candle], interval: str, index: int) -> float:
+        window = candles[max(0, index - 19) : index + 1]
+        interval_minutes = max(interval_to_minutes(interval), 1)
+        bars_per_day = 1440.0 / interval_minutes
+        average_quote_volume = mean([max(item.quote_volume, 0.0) for item in window]) or 0.0
+        return average_quote_volume * bars_per_day
+
+    def _resolve_liquidity_bucket(self, estimated_daily_quote_volume: float) -> str:
+        if estimated_daily_quote_volume >= self.config.predict.liquidity_bucket_high_quote_volume_24h:
+            return "A"
+        if estimated_daily_quote_volume >= self.config.predict.liquidity_bucket_mid_quote_volume_24h:
+            return "B"
+        return "C"
+
+    def _bucket_threshold_multiplier(self, liquidity_bucket: str) -> float:
+        if liquidity_bucket == "A":
+            return self.config.predict.high_liquidity_threshold_multiplier
+        if liquidity_bucket == "B":
+            return self.config.predict.mid_liquidity_threshold_multiplier
+        return self.config.predict.low_liquidity_threshold_multiplier
+
+    @staticmethod
+    def _liquidity_bucket_code(liquidity_bucket: str) -> float:
+        if liquidity_bucket == "A":
+            return 2.0
+        if liquidity_bucket == "B":
+            return 1.0
+        return 0.0
 
     def _build_manifest(
         self,
@@ -639,12 +1041,29 @@ class PredictionService:
             "max_age_bars": self.config.predict.max_age_bars,
             "feature_version": self.config.predict.feature_version,
             "label_version": self.config.predict.label_version,
+            "label_mode": self.config.predict.label_mode,
+            "dynamic_threshold_enabled": self.config.predict.dynamic_threshold_enabled,
+            "volatility_window": self.config.predict.volatility_window,
+            "liquidity_bucket_mode": self.config.predict.liquidity_bucket_mode,
+            "liquidity_bucket_high_quote_volume_24h": self.config.predict.liquidity_bucket_high_quote_volume_24h,
+            "liquidity_bucket_mid_quote_volume_24h": self.config.predict.liquidity_bucket_mid_quote_volume_24h,
+            "high_liquidity_threshold_multiplier": self.config.predict.high_liquidity_threshold_multiplier,
+            "mid_liquidity_threshold_multiplier": self.config.predict.mid_liquidity_threshold_multiplier,
+            "low_liquidity_threshold_multiplier": self.config.predict.low_liquidity_threshold_multiplier,
             "trained_at": trained_at,
             "train_data_start_time": train_data_start_time,
             "train_data_end_time": train_data_end_time,
             "profile_valid_until": profile_valid_until,
             "config_hash": self.config.predict.config_hash(symbol, interval),
             "training_samples": len(dataset),
+            "training_threshold_stats": {
+                "surge_mean_pct": round(mean([float(item["features"].get("surge_trigger_pct", 0.0)) for item in dataset]), 4)
+                if dataset
+                else 0.0,
+                "crash_mean_pct": round(mean([float(item["features"].get("crash_trigger_pct", 0.0)) for item in dataset]), 4)
+                if dataset
+                else 0.0,
+            },
         }
 
     def _manifest_expired(self, manifest: dict[str, Any]) -> bool:
@@ -679,6 +1098,30 @@ class PredictionService:
             "profile_trained_at": result.profile_trained_at,
             "profile_data_end_time": result.profile_data_end_time,
             "profile_valid_until": result.profile_valid_until,
+            "label_mode": result.label_mode,
+            "liquidity_bucket": result.liquidity_bucket,
+            "volatility_ref": result.volatility_ref,
+            "surge_trigger_pct": result.surge_trigger_pct,
+            "crash_trigger_pct": result.crash_trigger_pct,
+            "surge_trigger_price": result.surge_trigger_price,
+            "crash_trigger_price": result.crash_trigger_price,
+            "target_price_base": result.target_price_base,
+            "target_price_stretch": result.target_price_stretch,
+            "invalidation_price_base": result.invalidation_price_base,
+            "invalidation_price_stretch": result.invalidation_price_stretch,
+            "guidance_samples": result.guidance_samples,
+            "guidance_source": result.guidance_source,
+            "guidance_confidence": result.guidance_confidence,
+            "trade_bias": result.trade_bias,
+            "trade_setup_valid": result.trade_setup_valid,
+            "entry_trigger_price": result.entry_trigger_price,
+            "take_profit_price_base": result.take_profit_price_base,
+            "take_profit_price_stretch": result.take_profit_price_stretch,
+            "stop_loss_price_base": result.stop_loss_price_base,
+            "stop_loss_price_hard": result.stop_loss_price_hard,
+            "risk_reward_base": result.risk_reward_base,
+            "risk_reward_stretch": result.risk_reward_stretch,
+            "trade_summary": result.trade_summary,
             "diagnostics": result.diagnostics,
         }
 
@@ -707,6 +1150,30 @@ class PredictionService:
             profile_trained_at=latest.get("profile_trained_at"),
             profile_data_end_time=latest.get("profile_data_end_time"),
             profile_valid_until=latest.get("profile_valid_until"),
+            label_mode=latest.get("label_mode"),
+            liquidity_bucket=latest.get("liquidity_bucket"),
+            volatility_ref=_to_float_or_none(latest.get("volatility_ref")),
+            surge_trigger_pct=_to_float_or_none(latest.get("surge_trigger_pct")),
+            crash_trigger_pct=_to_float_or_none(latest.get("crash_trigger_pct")),
+            surge_trigger_price=_to_float_or_none(latest.get("surge_trigger_price")),
+            crash_trigger_price=_to_float_or_none(latest.get("crash_trigger_price")),
+            target_price_base=_to_float_or_none(latest.get("target_price_base")),
+            target_price_stretch=_to_float_or_none(latest.get("target_price_stretch")),
+            invalidation_price_base=_to_float_or_none(latest.get("invalidation_price_base")),
+            invalidation_price_stretch=_to_float_or_none(latest.get("invalidation_price_stretch")),
+            guidance_samples=int(latest["guidance_samples"]) if latest.get("guidance_samples") is not None else None,
+            guidance_source=latest.get("guidance_source"),
+            guidance_confidence=latest.get("guidance_confidence"),
+            trade_bias=latest.get("trade_bias"),
+            trade_setup_valid=bool(latest["trade_setup_valid"]) if latest.get("trade_setup_valid") is not None else None,
+            entry_trigger_price=_to_float_or_none(latest.get("entry_trigger_price")),
+            take_profit_price_base=_to_float_or_none(latest.get("take_profit_price_base")),
+            take_profit_price_stretch=_to_float_or_none(latest.get("take_profit_price_stretch")),
+            stop_loss_price_base=_to_float_or_none(latest.get("stop_loss_price_base")),
+            stop_loss_price_hard=_to_float_or_none(latest.get("stop_loss_price_hard")),
+            risk_reward_base=_to_float_or_none(latest.get("risk_reward_base")),
+            risk_reward_stretch=_to_float_or_none(latest.get("risk_reward_stretch")),
+            trade_summary=latest.get("trade_summary"),
             diagnostics=dict(latest.get("diagnostics", {})),
         )
 
@@ -725,6 +1192,7 @@ class PredictionService:
             status="error",
             error=error,
             generated_at=ensure_ts(),
+            label_mode=self.config.predict.label_mode,
             diagnostics={},
         )
 
@@ -911,19 +1379,74 @@ def _past_return(closes: list[float], bars: int) -> float:
     return closes[-1] / prev - 1.0
 
 
-def _similar_sample_count(history: list[dict[str, float]], latest: dict[str, float]) -> int:
+def _similar_sample_count(history: list[dict[str, Any]], latest: dict[str, Any]) -> int:
     count = 0
-    latest_return = latest.get("past_return_4bars", 0.0)
-    latest_vol_break = latest.get("vol_breakout", 1.0)
-    latest_sign = 1 if latest_return >= 0 else -1
     for sample in history:
-        sample_return = sample.get("past_return_4bars", 0.0)
-        sample_sign = 1 if sample_return >= 0 else -1
-        if sample_sign != latest_sign:
-            continue
-        if abs(sample_return - latest_return) > 0.01:
-            continue
-        if abs(sample.get("vol_breakout", 1.0) - latest_vol_break) > 0.35:
-            continue
-        count += 1
+        if _is_matching_projection_sample(sample, latest):
+            count += 1
     return count
+
+
+def _is_matching_projection_sample(sample: dict[str, Any], latest: dict[str, Any]) -> bool:
+    latest_return = float(latest.get("past_return_4bars", 0.0))
+    sample_return = float(sample.get("past_return_4bars", 0.0))
+    latest_sign = 1 if latest_return >= 0 else -1
+    sample_sign = 1 if sample_return >= 0 else -1
+    if sample_sign != latest_sign:
+        return False
+    if sample.get("liquidity_bucket") != latest.get("liquidity_bucket"):
+        return False
+    if abs(sample_return - latest_return) > 0.01:
+        return False
+    if abs(float(sample.get("vol_breakout", 1.0)) - float(latest.get("vol_breakout", 1.0))) > 0.35:
+        return False
+    if abs(float(sample.get("rsi", 50.0)) - float(latest.get("rsi", 50.0))) > 8.0:
+        return False
+    return True
+
+
+def _project_price(current_price: float, return_pct: float) -> float:
+    return current_price * (1.0 + return_pct / 100.0)
+
+
+def _format_price_text(value: Any) -> str:
+    numeric = _to_float_or_none(value)
+    if numeric is None:
+        return "--"
+    abs_value = abs(numeric)
+    if abs_value >= 1000.0:
+        return f"{numeric:.2f}"
+    if abs_value >= 1.0:
+        return f"{numeric:.4f}"
+    return f"{numeric:.6f}"
+
+
+def _format_rr_text(value: Any) -> str:
+    numeric = _to_float_or_none(value)
+    if numeric is None:
+        return "--"
+    return f"{numeric:.2f}"
+
+
+def _to_float_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _percentile(values: list[float], q: float) -> float:
+    if not values:
+        return 0.0
+    if len(values) == 1:
+        return values[0]
+    cleaned = sorted(float(value) for value in values)
+    position = min(max(q, 0.0), 1.0) * (len(cleaned) - 1)
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return cleaned[lower]
+    weight = position - lower
+    return cleaned[lower] * (1.0 - weight) + cleaned[upper] * weight
